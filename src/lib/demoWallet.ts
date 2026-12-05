@@ -152,6 +152,21 @@ export async function loadDemoKeypair(): Promise<{ keypair: Keypair; source: Dem
       cache: 'no-store',
       headers: token ? { 'x-demo-token': token } : undefined,
     });
+    if (!res.ok) {
+      // Locked response still names the Hackathon address. If the browser is
+      // holding that exact key from an older build, it is not a "guest" key —
+      // delete it so nobody trades as the Hackathon wallet by accident.
+      try {
+        const locked = (await res.json()) as { publicKey?: string | null };
+        const hackathon = locked.publicKey ?? null;
+        const stored = readStored();
+        if (hackathon && stored && stored.publicKey.toBase58() === hackathon) {
+          forgetDemoWallet();
+        }
+      } catch {
+        // ignore
+      }
+    }
     if (res.ok) {
       const data = (await res.json()) as { enabled?: boolean; secretKey?: string };
       if (data.enabled && data.secretKey) {

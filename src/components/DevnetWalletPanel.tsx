@@ -254,8 +254,8 @@ export function DevnetWalletPanel() {
       )}
 
       <p className="mt-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] px-2 py-1.5 text-[10px] leading-snug text-amber-200/90">
-        This is a shared devnet demo wallet: the key ships to the browser so judges can trade with
-        zero setup, which means anyone with this page open can sign for it. Devnet only — never send
+        Guest wallet: a throwaway key created in this browser for people who do not want to connect
+        their own. It is not the Hackathon wallet and holds nothing of value. Devnet only — never send
         mainnet SOL or real assets here.
       </p>
 

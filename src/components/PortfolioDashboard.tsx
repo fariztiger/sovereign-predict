@@ -3,6 +3,7 @@
 import { FundWalletCard } from './FundWalletCard';
 import { DevnetWalletPanel } from './DevnetWalletPanel';
 import { TruthPanel } from './TruthPanel';
+import { useWallet } from '@solana/wallet-adapter-react';
 
 import { useState } from 'react';
 import {
@@ -134,6 +135,7 @@ export function PortfolioDashboard({
   onOpenTicket,
 }: PortfolioDashboardProps) {
   const [shareNote, setShareNote] = useState<string | null>(null);
+  const { publicKey: personalWallet } = useWallet();
 
   const openPerps = positions.filter((p) => p.status === 'OPEN');
   const openBinary = binaryPositions.filter((b) => b.status === 'OPEN');
@@ -244,8 +246,38 @@ export function PortfolioDashboard({
       </div>
 
       <TruthPanel lastTx={tradeRecord.find((r) => r.signature)?.signature ?? null} />
-      <FundWalletCard />
-      <DevnetWalletPanel />
+      {personalWallet ? (
+        <div className="glass-card rounded-2xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              Connected wallet
+            </span>
+            <span className="rounded-full border border-[#14F195]/45 bg-[#14F195]/15 px-2 py-0.5 font-mono text-[9px] font-bold text-[#14F195]">
+              DEVNET
+            </span>
+          </div>
+          <p className="mt-2 select-all break-all font-mono text-xs text-white">
+            {personalWallet.toBase58()}
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+            Balances and positions below are read from this address. No guest wallet, burner or
+            Hackathon wallet is connected while this wallet is in use.
+          </p>
+          <a
+            href={solscanAccount(personalWallet.toBase58(), 'devnet')}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[#14F195]/40 px-2 py-1 font-mono text-[10px] font-bold text-[#14F195]"
+          >
+            View on Solscan
+          </a>
+        </div>
+      ) : (
+        <>
+          <FundWalletCard />
+          <DevnetWalletPanel />
+        </>
+      )}
 
       <div className="glass-card rounded-2xl p-4">
         <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">

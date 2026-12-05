@@ -295,6 +295,16 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     };
   }, []);
 
+  // A connected wallet IS the account. Guest/Hackathon signing must stand down
+  // completely — no second address, no second balance, no fallback signer.
+  useEffect(() => {
+    if (wallet.publicKey) {
+      setSignerMode('adapter');
+    } else {
+      setSignerMode('burner');
+    }
+  }, [wallet.publicKey]);
+
   useEffect(() => {
     if (!txPending) {
       setPendingSecs(0);
