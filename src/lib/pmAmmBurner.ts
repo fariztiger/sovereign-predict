@@ -1,12 +1,25 @@
-import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
+import {
+  Connection,
+  Keypair,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  Transaction,
+  VersionedTransaction,
+} from '@solana/web3.js';
 import { AnchorProvider } from '@anchor-lang/core';
 import { getAssociatedTokenAddressSync } from '@solana/spl-token';
 import bs58 from 'bs58';
 import { PmAmmClient } from '@pm-amm/sdk';
 import { PM_AMM_DEVNET_MUSDC_MINT, PM_AMM_PROGRAM_ID } from './pmAmmHelpers';
-import { loadDemoKeypair } from './demoWallet';
 
-const BURNER_STORAGE_KEY = 'tsp-pmamm-devnet-burner-v1';
+/**
+ * Isolated Local Burner Keypair (`sp-local-burner-v2`).
+ *
+ * Uses a fresh storage key (`sp-local-burner-v2`) completely separated from any
+ * legacy Hackathon Wallet cache (`tsp-pmamm-devnet-burner-v1`) so Burner Mode
+ * NEVER loads or signs with the shared Hackathon Demo Wallet.
+ */
+const BURNER_STORAGE_KEY = 'sp-local-burner-v2';
 
 export interface BurnerBalances {
   sol: number;
@@ -18,7 +31,7 @@ export function getOrCreateBurnerKeypair(): Keypair {
     return Keypair.generate();
   }
   try {
-    const saved = localStorage.getItem(BURNER_STORAGE_KEY);
+    const saved = window.localStorage.getItem(BURNER_STORAGE_KEY);
     if (saved) {
       const secret = bs58.decode(saved);
       if (secret.length === 64) {
@@ -30,60 +43,18 @@ export function getOrCreateBurnerKeypair(): Keypair {
   }
   const kp = Keypair.generate();
   try {
-    localStorage.setItem(BURNER_STORAGE_KEY, bs58.encode(kp.secretKey));
+    window.localStorage.setItem(BURNER_STORAGE_KEY, bs58.encode(kp.secretKey));
   } catch {
     // ignore storage limits
   }
   return kp;
 }
 
-/**
- * The keypair that actually signs devnet trades.
- *
- * `getOrCreateBurnerKeypair` only knows localStorage, so a browser that never
- * opened the chooser invented a *different* random key here — the wallet shown
- * in Portfolio (the prefilled Hackathon wallet) was not the wallet trading.
- * This resolves through the shared demo-wallet loader instead, which prefers
- * `DEMO_WALLET_SECRET_KEY` from the server and persists it for the sync calls.
- */
-export async function resolveTradingKeypair(): Promise<Keypair> {
-  const { keypair } = await resolveTradingSigner();
-  return keypair;
-}
-
-export interface TradingSigner {
-  keypair: Keypair;
-  /** `server-key` = the prefilled Hackathon wallet. `local-key`/`fresh` = a throwaway burner. */
-  source: 'server-key' | 'local-key' | 'fresh';
-}
-
-/** Same resolution as `resolveTradingKeypair`, but tells the UI where the key came from. */
-export async function resolveTradingSigner(): Promise<TradingSigner> {
-  try {
-    const { keypair, source } = await loadDemoKeypair();
-    if (typeof window !== 'undefined') {
-      try {
-        const encoded = bs58.encode(keypair.secretKey);
-        const previous = window.localStorage.getItem(BURNER_STORAGE_KEY);
-        if (previous && previous !== encoded) {
-          window.localStorage.setItem('sp-burner-legacy-v1', previous);
-        }
-        window.localStorage.setItem(BURNER_STORAGE_KEY, encoded);
-      } catch {
-        // storage blocked — the returned keypair is still correct for this call
-      }
-    }
-    return { keypair, source };
-  } catch {
-    return { keypair: getOrCreateBurnerKeypair(), source: 'local-key' };
-  }
-}
-
 export function resetBurnerKeypair(): Keypair {
   const kp = Keypair.generate();
   if (typeof window !== 'undefined') {
     try {
-      localStorage.setItem(BURNER_STORAGE_KEY, bs58.encode(kp.secretKey));
+      window.localStorage.setItem(BURNER_STORAGE_KEY, bs58.encode(kp.secretKey));
     } catch {
       // ignore
     }
@@ -114,10 +85,14 @@ export function createKeypairClient(connection: Connection, keypair: Keypair): P
     },
   };
 
-  const provider = new AnchorProvider(connection, walletAdapter as unknown as ConstructorParameters<typeof AnchorProvider>[1], {
-    commitment: 'confirmed',
-    preflightCommitment: 'confirmed',
-  });
+  const provider = new AnchorProvider(
+    connection,
+    walletAdapter as unknown as ConstructorParameters<typeof AnchorProvider>[1],
+    {
+      commitment: 'confirmed',
+      preflightCommitment: 'confirmed',
+    }
+  );
 
   return PmAmmClient.fromProvider(provider, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
 }
@@ -139,9 +114,9 @@ export async function fetchBurnerBalances(
 }
 
 /**
- * Zero-dead-end gas top-up: if the ephemeral burner has no Devnet SOL we try a
- * direct RPC airdrop (proxied through /api/rpc) before ever asking the judge to
- * leave the app for an external faucet.
+ * Zero-dead-end gas top-up: if the active wallet has insufficient Devnet SOL we
+ * try a direct RPC airdrop (proxied through /api/rpc?cluster=devnet) before
+ * prompting the user to visit an external SOL faucet.
  */
 export async function ensureDevnetSol(
   connection: Connection,

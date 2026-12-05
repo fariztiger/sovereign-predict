@@ -7,7 +7,9 @@ const ACTION_JSON_HEADERS: Record<string, string> = {
     'Content-Type, Authorization, Content-Encoding, Accept-Encoding, X-Accept-Action-Version, X-Accept-Blockchain-Ids',
   'Access-Control-Expose-Headers': 'X-Action-Version, X-Blockchain-Ids',
   'X-Action-Version': '2.2.1',
-  'X-Blockchain-Ids': 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+  // The pm-AMM Action defaults to Devnet; the crowdfund Action is Mainnet.
+  // Advertise both supported networks so clients can validate each action route.
+  'X-Blockchain-Ids': 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1,solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
 };
 
 const ACTIONS_PAYLOAD = {

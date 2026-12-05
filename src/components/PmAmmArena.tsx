@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
-import { createAssociatedTokenAccountInstruction, getAssociatedTokenAddressSync, getMint } from '@solana/spl-token';
+import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync, getMint } from '@solana/spl-token';
 import { AnchorProvider } from '@anchor-lang/core';
 import {
   CU,
@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 import { SOVEREIGN_PREDICT_URL } from '@/lib/constants';
 import { swapAtaInstructions } from '@/lib/swapAtas';
-import { demoWalletLocked, unlockDemoWallet } from '@/lib/demoWallet';
+import { useExecutionMode } from '@/lib/executionMode';
 import {
   DecodedMarketState,
   PM_AMM_DEVNET_MUSDC_MINT,
@@ -51,12 +51,10 @@ import {
   ensureDevnetSol,
   fetchBurnerBalances,
   requestDevnetFaucet,
-  resolveTradingSigner,
-  resetBurnerKeypair,
 } from '@/lib/pmAmmBurner';
 import { estimatePoolEconomics } from '@/lib/opportunityScanner';
 import { PmAmmPaperDesk } from './PmAmmPaperDesk';
-import { TradeModeBadge, deriveTradeMode, HACKATHON_WALLET } from './TradeModeBadge';
+import { TradeModeBadge, deriveTradeMode } from './TradeModeBadge';
 import { AlertDialog, type AlertSpec } from './AlertDialog';
 import { confirmSignatureOutcome, extractSignatureFromError, isGasIssue, isMusdcIssue } from '@/lib/txStatus';
 import { solscanAccount, solscanTx } from '@/lib/explorer';
@@ -103,8 +101,8 @@ const SWAP_DIRECTIONS: { id: SwapDirection; label: string; short: string; inUnit
 
 export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const wallet = useWallet();
-  const [signerMode, setSignerMode] = useState<'burner' | 'adapter'>('burner');
-  const [burner, setBurner] = useState<Keypair | null>(null);
+  const execution = useExecutionMode();
+  const { mode, burnerKeypair, judgeUnlocked, judgeKeypair } = execution;
   const [balances, setBalances] = useState<BurnerBalances>({ sol: 0, mUsdc: 0 });
   const [faucetLoading, setFaucetLoading] = useState(false);
 
@@ -113,11 +111,6 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   const [selectedPda, setSelectedPda] = useState<string>('');
   const [marketFilter, setMarketFilter] = useState<'active' | 'all' | 'mine'>('active');
   const [marketSort, setMarketSort] = useState<'newest' | 'volume'>('newest');
-  const [unlockOpen, setUnlockOpen] = useState(false);
-  const [unlockPw, setUnlockPw] = useState('');
-  const [unlockBusy, setUnlockBusy] = useState(false);
-  const [unlockErr, setUnlockErr] = useState<string | null>(null);
-  const [demoLocked, setDemoLocked] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Trade & LP state
@@ -135,7 +128,6 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   const [txPending, setTxPending] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ kind: 'ok' | 'err'; text: string; sig?: string } | null>(null);
-  const [signerSource, setSignerSource] = useState<'server-key' | 'local-key' | 'fresh' | null>(null);
   const [alert, setAlert] = useState<AlertSpec | null>(null);
   const [tradeResult, setTradeResult] = useState<AlertSpec | null>(null);
   const [lastTiming, setLastTiming] = useState<{ sentMs: number; confirmedMs: number | null } | null>(null);
@@ -259,7 +251,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   );
   const [receipts, setReceipts] = useState<TxReceipt[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [paperMode, setPaperMode] = useState(false);
+  const paperMode = mode === 'paper';
   const [blinkOpen, setBlinkOpen] = useState(false);
   const [blinkQr, setBlinkQr] = useState<string | null>(null);
   const [shareNote, setShareNote] = useState<string | null>(null);
@@ -271,20 +263,6 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       setNewName(prefillQuestion);
     }
   }, [prefillQuestion, newName]);
-
-  useEffect(() => {
-    let cancelled = false;
-    resolveTradingSigner()
-      .then(({ keypair, source }) => {
-        if (cancelled) return;
-        setBurner(keypair);
-        setSignerSource(source);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     if (!txPending) {
@@ -306,37 +284,47 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     return new Connection(endpoint, 'confirmed');
   }, []);
 
-  const activePubkey: PublicKey | null = useMemo(() => {
-    if (signerMode === 'adapter' && wallet.publicKey) {
-      return wallet.publicKey;
-    }
-    return burner?.publicKey ?? null;
-  }, [signerMode, wallet.publicKey, burner]);
+  const activePubkey: PublicKey | null = execution.activeOnChainPubkey;
 
   const getSigningClient = useCallback((): PmAmmClient | null => {
-    if (signerMode === 'adapter') {
-      if (!wallet.publicKey || !wallet.signTransaction || !wallet.signAllTransactions) {
-        return null;
-      }
-      const adapterProvider = new AnchorProvider(
+    if (mode === 'devnet' && wallet.connected && wallet.publicKey && wallet.signTransaction && wallet.signAllTransactions) {
+      const provider = new AnchorProvider(
         devnetConn,
         {
           publicKey: wallet.publicKey,
-          signTransaction: <T extends Transaction | VersionedTransaction>(tx: T) =>
-            wallet.signTransaction!(tx),
-          signAllTransactions: <T extends Transaction | VersionedTransaction>(txs: T[]) =>
-            wallet.signAllTransactions!(txs),
+          signTransaction: <T extends Transaction | VersionedTransaction>(tx: T) => wallet.signTransaction!(tx),
+          signAllTransactions: <T extends Transaction | VersionedTransaction>(txs: T[]) => wallet.signAllTransactions!(txs),
         } as unknown as ConstructorParameters<typeof AnchorProvider>[1],
         { commitment: 'confirmed', preflightCommitment: 'confirmed' }
       );
-      return PmAmmClient.fromProvider(adapterProvider, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      return PmAmmClient.fromProvider(provider, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
     }
-    if (!burner) return null;
-    return createKeypairClient(devnetConn, burner);
-  }, [signerMode, wallet, devnetConn, burner]);
+    if (mode === 'devnet' && judgeUnlocked && judgeKeypair) return createKeypairClient(devnetConn, judgeKeypair);
+    if (mode === 'burner' && burnerKeypair) return createKeypairClient(devnetConn, burnerKeypair);
+    return null;
+  }, [mode, wallet, devnetConn, burnerKeypair, judgeUnlocked, judgeKeypair]);
+
+  const sendActiveTransaction = useCallback(async (tx: Transaction, signer: PublicKey): Promise<string> => {
+    tx.feePayer = signer;
+    tx.recentBlockhash = (await devnetConn.getLatestBlockhash('confirmed')).blockhash;
+    let signed: Transaction | VersionedTransaction = tx;
+    const localSigner = mode === 'burner'
+      ? burnerKeypair
+      : mode === 'devnet' && judgeUnlocked && judgeKeypair?.publicKey.equals(signer)
+        ? judgeKeypair
+        : null;
+    if (localSigner) tx.sign(localSigner);
+    else {
+      if (!wallet.connected || !wallet.publicKey?.equals(signer) || !wallet.signTransaction) {
+        throw new Error('Connect the active Devnet wallet in the top bar to sign this transaction.');
+      }
+      signed = await wallet.signTransaction(tx);
+    }
+    return devnetConn.sendRawTransaction(signed.serialize(), { maxRetries: 3 });
+  }, [devnetConn, mode, burnerKeypair, judgeUnlocked, judgeKeypair, wallet]);
 
   const refreshBalances = useCallback(async () => {
-    if (!activePubkey) return;
+    if (!activePubkey) { setBalances({ sol: 0, mUsdc: 0 }); return; }
     const b = await fetchBurnerBalances(devnetConn, activePubkey);
     setBalances(b);
   }, [activePubkey, devnetConn]);
@@ -726,7 +714,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       if (!funded.ok) {
         pushStatus({
           kind: 'err',
-          text: `Devnet gas top-up unavailable (${funded.error ?? 'airdrop rate-limited'}). Fund the wallet with SOL, or turn Paper mode on to finish this swap instantly.`,
+          text: `Devnet gas top-up unavailable (${funded.error ?? 'airdrop rate-limited'}). Fund the active wallet with SOL; switch to Paper in the navbar only if you want a simulated swap.`,
         });
         return;
       }
@@ -738,7 +726,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       // Build it ourselves so the signature is shown the moment the cluster
       // accepts it — but with the pieces the program actually requires: the
       // 1.4M compute budget (`CU.HEAVY`) and the collateral token account.
-      const signerPubkey = signerMode === 'adapter' ? wallet.publicKey : burner?.publicKey;
+      const signerPubkey = activePubkey;
       if (!signerPubkey) throw new Error('No signer available — reconnect the wallet.');
 
       const readClient = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
@@ -769,12 +757,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       // Ignoring that return value sent an unsigned tx and Phantom answered
       // "Signature verification failed. Missing signature for public key [you]".
       let txToSend = tx;
-      if (signerMode === 'adapter') {
+      const localSigner = mode === 'burner'
+        ? burnerKeypair
+        : mode === 'devnet' && judgeUnlocked && judgeKeypair?.publicKey.equals(signerPubkey)
+          ? judgeKeypair
+          : null;
+      if (localSigner) tx.sign(localSigner);
+      else {
         if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
         txToSend = await wallet.signTransaction(tx);
-      } else {
-        if (!burner) throw new Error('Local signer not ready yet.');
-        tx.sign(burner);
       }
       if (!txToSend.signatures.some((s) => s.publicKey.equals(signerPubkey) && s.signature)) {
         throw new Error(
@@ -940,7 +931,17 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     setTxPending('Depositing LP liquidity…');
     pushStatus(null);
     try {
-      const sig = await client.send.depositLiquidity(selectedMarket.publicKey, amt);
+      if (balances.mUsdc < amt) throw new Error(`Insufficient mUSDC: need ${amt}, available ${balances.mUsdc.toFixed(2)}.`);
+      const signer = activePubkey;
+      if (!signer) throw new Error('No active wallet available.');
+      const ix = await client.ix.depositLiquidity({ signer, market: selectedMarket.publicKey, amount: Math.round(amt * 1_000_000) });
+      const collateralAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, signer);
+      const tx = new Transaction().add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
+        createAssociatedTokenAccountIdempotentInstruction(signer, collateralAta, signer, PM_AMM_DEVNET_MUSDC_MINT),
+        ix
+      );
+      const sig = await sendActiveTransaction(tx, signer);
       const sharePct = lpPreview ? lpPreview.poolSharePct.toFixed(2) : null;
       pushReceipt(`Added ${amt} mUSDC of liquidity${sharePct ? ` · ${sharePct}% of the pool` : ''}`, sig, { kind: 'lp' });
       pushStatus({ kind: 'ok', text: `Added ${amt} mUSDC of liquidity to the pool.`, sig });
@@ -950,6 +951,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         String(sig),
         `Pool YES price ${(selectedMarket.decoded.yesPrice * 100).toFixed(2)}%`
       );
+      void confirmSignatureOutcome(devnetConn, String(sig), { timeoutMs: 45_000, pollMs: 700 }).then(({ outcome, error }) => {
+        if (outcome === 'failed') pushStatus({ kind: 'err', text: `LP deposit rejected: ${error ?? 'transaction failed'}`, sig: String(sig) });
+        else if (outcome === 'success') void Promise.all([refreshBalances(), refreshSelectedPosition()]);
+      }).catch(() => undefined);
       await Promise.all([refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
       await settleTxFailure(err, `LP deposit of ${amt} mUSDC`);
@@ -960,18 +965,6 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   const handleCreateMarket = async (e: React.FormEvent) => {
     e.preventDefault();
-    const client = getSigningClient();
-    if (!client) {
-      pushStatus({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
-      return;
-    }
-    if (signerMode === 'burner' && demoLocked) {
-      setUnlockPw('');
-      setUnlockErr(null);
-      setUnlockOpen(true);
-      pushStatus({ kind: 'err', text: 'The Hackathon wallet is locked. Enter the passphrase, or switch to Phantom / Solflare to deploy from your own wallet.' });
-      return;
-    }
     const cleanName = newName.trim().slice(0, 62);
     const hours = Math.max(0.1, Number(newHours) || 24);
     const durationSecs = Math.max(360, Math.round(hours * 3600));
@@ -1010,7 +1003,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       // mean NO id, NO pda and NO hash on screen — the exact "this is fake"
       // screen. Here the tx is signed, sent, and every identifier is known
       // before the confirmation timer even starts.
-      const signerPubkey = signerMode === 'adapter' ? wallet.publicKey : burner?.publicKey;
+      const signerPubkey = activePubkey;
       if (!signerPubkey) throw new Error('No signer available — reconnect the wallet.');
       const readClient = PmAmmClient.readOnly(devnetConn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
       const marketId = randomU48();
@@ -1033,7 +1026,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         const collateralAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, signerPubkey);
         if (!(await devnetConn.getAccountInfo(collateralAta))) {
           deployIxs.push(
-            createAssociatedTokenAccountInstruction(
+            createAssociatedTokenAccountIdempotentInstruction(
               signerPubkey,
               collateralAta,
               signerPubkey,
@@ -1054,12 +1047,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       deployTx.feePayer = signerPubkey;
       deployTx.recentBlockhash = (await devnetConn.getLatestBlockhash('confirmed')).blockhash;
       let deployToSend = deployTx;
-      if (signerMode === 'adapter') {
+      const localSigner = mode === 'burner'
+        ? burnerKeypair
+        : mode === 'devnet' && judgeUnlocked && judgeKeypair?.publicKey.equals(signerPubkey)
+          ? judgeKeypair
+          : null;
+      if (localSigner) deployTx.sign(localSigner);
+      else {
         if (!wallet.signTransaction) throw new Error('Wallet cannot sign transactions.');
         deployToSend = await wallet.signTransaction(deployTx);
-      } else {
-        if (!burner) throw new Error('Local signer not ready yet.');
-        deployTx.sign(burner);
       }
       if (!deployToSend.signatures.some((s) => s.publicKey.equals(signerPubkey) && s.signature)) {
         throw new Error(
@@ -1145,7 +1141,16 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     if (!client) return;
     setTxPending('Claiming winning tokens…');
     try {
-      const sig = await client.send.claimWinnings(selectedMarket.publicKey);
+      const signer = activePubkey;
+      if (!signer) throw new Error('No active wallet available.');
+      const ix = await client.ix.claimWinnings({ signer, market: selectedMarket.publicKey });
+      const collateralAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, signer);
+      const tx = new Transaction().add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
+        createAssociatedTokenAccountIdempotentInstruction(signer, collateralAta, signer, PM_AMM_DEVNET_MUSDC_MINT),
+        ix
+      );
+      const sig = await sendActiveTransaction(tx, signer);
       pushReceipt('Claimed winnings · swapped 1:1 into mUSDC', sig, { kind: 'claim' });
       pushStatus({ kind: 'ok', text: 'Winning shares redeemed 1:1 into mUSDC.', sig });
       showReceipt(
@@ -1153,6 +1158,10 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         `Your winning ${selectedMarket.decoded.name} shares were burned and paid out in mUSDC at 1:1. The cash is in your wallet now.`,
         String(sig)
       );
+      void confirmSignatureOutcome(devnetConn, String(sig), { timeoutMs: 45_000, pollMs: 700 }).then(({ outcome, error }) => {
+        if (outcome === 'failed') pushStatus({ kind: 'err', text: `Claim rejected: ${error ?? 'transaction failed'}`, sig: String(sig) });
+        else if (outcome === 'success') void Promise.all([refreshBalances(), refreshSelectedPosition()]);
+      }).catch(() => undefined);
       await Promise.all([refreshBalances(), refreshSelectedPosition()]);
     } catch (err) {
       await settleTxFailure(err, 'Claim payout');
@@ -1199,28 +1208,6 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
 
   const activeDirMeta = SWAP_DIRECTIONS.find((d) => d.id === direction) ?? SWAP_DIRECTIONS[0];
 
-  useEffect(() => {
-    // Only *detect* the lock on load. The passphrase prompt appears when the
-    // user actually picks the Hackathon wallet — never on top of someone who
-    // just wants to trade with their own Phantom.
-    void demoWalletLocked().then(setDemoLocked);
-  }, []);
-
-  const handleUnlockDemoWallet = async () => {
-    setUnlockBusy(true);
-    setUnlockErr(null);
-    const ok = await unlockDemoWallet(unlockPw);
-    setUnlockBusy(false);
-    if (!ok) {
-      setUnlockErr('Wrong passphrase. The Hackathon wallet stays locked — nothing was signed.');
-      return;
-    }
-    setUnlockOpen(false);
-    // Re-resolve the signer with the token in place, so trades use the funded
-    // Hackathon wallet instead of the throwaway local burner.
-    window.location.reload();
-  };
-
   return (
     <div className="space-y-4">
       {/* Clean On-Chain Devnet pm-AMM Header Card */}
@@ -1230,9 +1217,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
             <div className="flex flex-wrap items-center gap-2">
               <TradeModeBadge
                 mode={deriveTradeMode({
-                  paperMode,
-                  signerMode,
-                  signerSource,
+                  mode,
                   address: activePubkey?.toBase58() ?? null,
                   sol: balances.sol,
                   mUsdc: balances.mUsdc,
@@ -1244,20 +1229,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPaperMode((v) => !v)}
-                title="Run the full arena flow without SOL, RPC or a wallet"
-                className={`clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 font-mono text-[11px] font-bold transition ${
-                  paperMode
-                    ? 'border-[#00F0FF]/70 text-[#00F0FF]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <PlayCircle className="h-3.5 w-3.5" />
-                Paper {paperMode ? 'ON' : 'OFF'}
-              </button>
-              <button
+              {mode !== 'paper' && <button
                 type="button"
                 disabled={!selectedMarket}
                 onClick={() => setBlinkOpen(true)}
@@ -1266,16 +1238,16 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               >
                 <Zap className="h-3.5 w-3.5 text-[#B829EA]" />
                 Blink preview
-              </button>
+              </button>}
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
                 className="clay-bet inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] px-4 py-2 text-xs font-bold text-[#070512]"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Create Market
+                {mode === 'paper' ? 'Simulate Market' : 'Create Market'}
               </button>
-              <button
+              {mode !== 'paper' && <button
                 type="button"
                 onClick={() => void runSwapSmokeTest()}
                 disabled={Boolean(txPending) || !selectedMarket}
@@ -1284,7 +1256,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
                 Test swap
-              </button>
+              </button>}
               <button
                 type="button"
                 onClick={() => void refreshMarkets(true)}
@@ -1302,8 +1274,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               On-Chain Solana Binary Pools &amp; LP Liquidity
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-300">
-              Trade or launch permissionless binary prediction pools directly on Solana Devnet via{' '}
-              <code className="font-mono text-[#00F0FF]">@pm-amm/sdk</code>. Liquidity scales with time to expiry so LPs earn continuous swap fees while creators receive <strong>50% of the 2% fee</strong>.
+              {mode === 'paper'
+                ? 'Paper mode simulates the pm-AMM flow off-chain. No wallet is read and no Devnet transaction is sent.'
+                : <>Trade or launch permissionless binary prediction pools directly on Solana Devnet via <code className="font-mono text-[#00F0FF]">@pm-amm/sdk</code>. Liquidity scales with time to expiry so LPs earn swap fees while creators receive <strong>50% of the 2% fee</strong>.</>}
             </p>
           </div>
         </div>
@@ -1318,17 +1291,25 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
             <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">Indexed Pool TVL</span>
             <p className="mt-0.5 font-mono text-lg font-bold text-[#14F195]">${totalTvlUsdc.toFixed(2)} mUSDC</p>
           </div>
-          <div className="rounded-xl border border-white/10 bg-black/30 p-3">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">Your mUSDC / SOL</span>
+          {mode !== 'paper' && <div className="rounded-xl border border-white/10 bg-black/30 p-3">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">Active wallet · mUSDC / SOL</span>
             <p className="mt-0.5 font-mono text-sm font-bold text-[#00F0FF]">
               {balances.mUsdc.toFixed(2)} · {balances.sol.toFixed(3)} SOL
             </p>
-          </div>
-          <div className="rounded-xl border border-white/10 bg-black/30 p-3">
+          </div>}
+          {mode !== 'paper' && <div className="rounded-xl border border-white/10 bg-black/30 p-3">
             <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">Session On-Chain Txs</span>
-            <p className="mt-0.5 font-mono text-lg font-bold text-[#B829EA]">{receipts.length}</p>
-          </div>
+            <p className="mt-0.5 font-mono text-lg font-bold text-[#B829EA]">{receipts.filter((r) => !r.simulated).length}</p>
+          </div>}
         </div>
+        {mode !== 'paper' && <div className="mt-3 rounded-xl border border-[#B829EA]/30 bg-[#B829EA]/[0.06] p-3">
+          <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#e5a8ff]">On-Chain Traction &amp; Why $PREDICT pm-AMM</div>
+          <p className="mt-1 text-[10.5px] leading-relaxed text-slate-300">
+            Live Devnet: <strong className="text-white">{markets.length} pools</strong> · <strong className="text-white">${totalTvlUsdc.toFixed(2)} indexed TVL</strong>
+            {poolEconomics ? <> · selected-pool modeled fee yield <strong className="text-[#14F195]">${poolEconomics.feeYieldDailyUsd.toFixed(2)}/day</strong> vs modeled LVR <strong className="text-amber-200">${poolEconomics.lvrDailyUsd.toFixed(2)}/day</strong></> : null}.
+            {' '}pm-AMM uses uniform LVR pricing, effective liquidity decay <code className="text-[#00F0FF]">L_eff = L_0√(T−t)</code>, 0% YES↔NO flip fee, and a 50% creator fee split. Daily yield figures are estimates, not realized fees.
+          </p>
+        </div>}
       </div>
 
       {paperMode && (
@@ -1337,94 +1318,27 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           <p className="text-[11px] leading-relaxed text-slate-200">
             <strong className="text-white">Paper mode is on.</strong> Every swap, LP deposit and market
             deployment below completes instantly with a simulated receipt, using the same pm-AMM quote
-            maths. Turn it off to settle for real on Solana Devnet.
+            maths. Select Devnet or Burner in the navbar to sign on Solana Devnet.
           </p>
         </div>
       )}
 
-      {/* Zero-Friction Burner / Wallet & Faucet Bar */}
-      <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-xl border border-white/10 bg-black/40 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (demoLocked) {
-                  setUnlockPw('');
-                  setUnlockErr(null);
-                  setUnlockOpen(true);
-                  return;
-                }
-                setSignerMode('burner');
-              }}
-              className={`whitespace-nowrap rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition ${
-                signerMode === 'burner' ? 'bg-[#14F195]/20 text-[#14F195]' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {demoLocked
-                ? 'Hackathon wallet 🔒'
-                : signerSource === 'server-key'
-                  ? 'Hackathon wallet'
-                  : 'Local burner'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSignerMode('adapter')}
-              className={`whitespace-nowrap rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition ${
-                signerMode === 'adapter' ? 'bg-[#00F0FF]/20 text-[#00F0FF]' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Phantom / Solflare {wallet.publicKey ? '✓' : ''}
-            </button>
+      {/* Active-mode wallet/faucet controls only. Wallet selection lives in the navbar. */}
+      {mode !== 'paper' && (
+        <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {activePubkey && <a href={solscanAccountUrl(activePubkey.toBase58(), 'devnet')} target="_blank" rel="noreferrer" className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 font-mono text-xs text-slate-200 hover:text-[#00F0FF]">
+              <Wallet className="h-3.5 w-3.5 text-[#00F0FF]" /> {activePubkey.toBase58().slice(0, 6)}…{activePubkey.toBase58().slice(-4)} <ExternalLink className="h-3 w-3 text-slate-400" />
+            </a>}
+            <span className="font-mono text-xs text-slate-300">{balances.mUsdc.toFixed(2)} mUSDC · {balances.sol.toFixed(3)} SOL</span>
           </div>
-
-          {activePubkey && (
-            <a
-              href={solscanAccountUrl(activePubkey.toBase58(), 'devnet')}
-              target="_blank"
-              rel="noreferrer"
-              className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 font-mono text-xs text-slate-200 hover:text-[#00F0FF]"
-            >
-              <Wallet className="h-3.5 w-3.5 text-[#00F0FF]" />
-              {activePubkey.toBase58().slice(0, 6)}…{activePubkey.toBase58().slice(-4)}
-              <ExternalLink className="h-3 w-3 text-slate-400" />
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => void handleFaucet()} disabled={faucetLoading || !activePubkey} className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-[#14F195]/50 px-3.5 py-2 font-mono text-xs font-bold text-[#14F195] disabled:opacity-50"><Droplets className="h-3.5 w-3.5" /> {faucetLoading ? 'Dripping…' : 'Claim 1,000 mUSDC'}</button>
+            <a href="https://faucet.solana.com/" target="_blank" rel="noreferrer" className="clay-pill inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 font-mono text-xs text-slate-300 hover:text-white">SOL Faucet <ExternalLink className="h-3 w-3" /></a>
+            {mode === 'burner' && <button type="button" onClick={() => { execution.regenerateBurner(); pushStatus({ kind: 'ok', text: 'Generated fresh Devnet burner keypair. Claim mUSDC to fund it.' }); }} className="clay-pill whitespace-nowrap rounded-xl px-2.5 py-2 font-mono text-[11px] text-slate-400 hover:text-white">New Burner</button>}
+          </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleFaucet()}
-            disabled={faucetLoading || !activePubkey}
-            className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-[#14F195]/50 px-3.5 py-2 font-mono text-xs font-bold text-[#14F195] disabled:opacity-50"
-          >
-            <Droplets className="h-3.5 w-3.5" />
-            {faucetLoading ? 'Dripping…' : 'Claim 1,000 mUSDC'}
-          </button>
-          <a
-            href="https://faucet.solana.com/"
-            target="_blank"
-            rel="noreferrer"
-            className="clay-pill inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-2 font-mono text-xs text-slate-300 hover:text-white"
-          >
-            SOL Faucet <ExternalLink className="h-3 w-3" />
-          </a>
-          {signerMode === 'burner' && (
-            <button
-              type="button"
-              onClick={() => {
-                setBurner(resetBurnerKeypair());
-                pushStatus({ kind: 'ok', text: 'Generated fresh Devnet burner keypair. Click Claim 1,000 mUSDC!' });
-              }}
-              className="clay-pill whitespace-nowrap rounded-xl px-2.5 py-2 font-mono text-[11px] text-slate-400 hover:text-white"
-              title="Generate a fresh local burner wallet"
-            >
-              New Burner
-            </button>
-          )}
-        </div>
-      </div>
+      )}
 
       {statusNotice && (
         <div
@@ -1453,7 +1367,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       {/* Main Grid: Markets List + Execution Ticket.
           When the Devnet program is unreachable we swap in the paper desk so a
           judge can always complete the full flow instead of staring at an empty list. */}
-      {!loadingMarkets && markets.length === 0 ? (
+      {mode === 'paper' ? (
         <PmAmmPaperDesk
           retrying={loadingMarkets}
           onRetry={() => void refreshMarkets(true)}
@@ -2219,48 +2133,6 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                 {txPending ? `${txPending}${pendingSecs > 0 ? ` ${pendingSecs}s` : ''}` : 'Deploy Market on Solana Devnet'}
               </button>
             </form>
-          </div>
-        </div>
-      )}
-
-      {unlockOpen && (
-        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 p-4 sm:items-center">
-          <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#0b0f1a] p-5 shadow-2xl">
-            <h3 className="font-display text-base font-bold text-white">Hackathon wallet is locked</h3>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-              The funded demo wallet signs real devnet transactions, so the passphrase is checked by
-              the server before the key is handed to this browser. Without it you can still browse
-              every market, or trade with your own Phantom.
-            </p>
-            <input
-              type="password"
-              autoComplete="off"
-              value={unlockPw}
-              onChange={(e) => setUnlockPw(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleUnlockDemoWallet();
-              }}
-              placeholder="Hackathon passphrase"
-              className="mt-4 w-full rounded-xl border border-white/15 bg-black/50 px-3 py-2.5 font-mono text-sm text-white placeholder:text-slate-500 focus:border-[#14F195]/60 focus:outline-none"
-            />
-            {unlockErr && <p className="mt-2 text-[11px] text-rose-400">{unlockErr}</p>}
-            <div className="mt-4 flex gap-2">
-              <button
-                type="button"
-                onClick={() => void handleUnlockDemoWallet()}
-                disabled={unlockBusy || !unlockPw.trim()}
-                className="flex-1 rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] px-3 py-2.5 font-display text-sm font-bold text-[#070512] disabled:opacity-50"
-              >
-                {unlockBusy ? 'Checking…' : 'Unlock wallet'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setUnlockOpen(false)}
-                className="rounded-xl border border-white/15 px-3 py-2.5 text-sm text-slate-300"
-              >
-                Browse only
-              </button>
-            </div>
           </div>
         </div>
       )}

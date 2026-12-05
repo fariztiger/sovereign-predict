@@ -6,6 +6,7 @@ import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
 import { PhantomWalletAdapter, SolflareWalletAdapter } from '@solana/wallet-adapter-wallets';
 import { HackathonWalletAdapter } from '@/lib/hackathonWalletAdapter';
 import { ReownWalletAdapter } from '@/lib/reownWalletAdapter';
+import { ExecutionModeProvider } from '@/lib/executionMode';
 import { ClusterMode, RPC_ENDPOINTS } from '@/lib/constants';
 import '@solana/wallet-adapter-react-ui/styles.css';
 
@@ -16,9 +17,9 @@ interface ClusterContextValue {
 }
 
 const ClusterContext = createContext<ClusterContextValue>({
-  cluster: 'mainnet-beta',
+  cluster: 'devnet',
   setCluster: () => {},
-  endpoint: RPC_ENDPOINTS['mainnet-beta'][0],
+  endpoint: RPC_ENDPOINTS.devnet[0],
 });
 
 export function useCluster() {
@@ -26,11 +27,25 @@ export function useCluster() {
 }
 
 export function SolanaWalletProvider({ children }: { children: React.ReactNode }) {
-  const [cluster, setCluster] = useState<ClusterMode>('mainnet-beta');
+  // Default to Solana Devnet so wallet-adapter matches our on-chain pm-AMM program!
+  const [cluster, setCluster] = useState<ClusterMode>('devnet');
   const [origin, setOrigin] = useState<string>('');
 
   useEffect(() => {
     setOrigin(window.location.origin);
+    // Purge any stale walletName == "Hackathon Wallet" saved from older builds
+    // if the current session has NOT explicitly unlocked a judge passphrase.
+    try {
+      const savedWallet = window.localStorage.getItem('walletName');
+      const hasJudge =
+        Boolean(new URLSearchParams(window.location.search).get('judge')) ||
+        Boolean(window.sessionStorage.getItem('sp-judge-token-v2'));
+      if (savedWallet && savedWallet.includes('Hackathon Wallet') && !hasJudge) {
+        window.localStorage.removeItem('walletName');
+      }
+    } catch {
+      // ignore
+    }
   }, []);
 
   const endpoint = useMemo(() => {
@@ -42,17 +57,13 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
 
   const wallets = useMemo(
     () => [
-      // Zero-install demo signer first so judges never hit a wallet wall.
-      new HackathonWalletAdapter(),
-      // WalletConnect via Reown AppKit: the only path that reaches a wallet app
-      // from plain iOS Safari without the wallet being installed/injected.
+      // WalletConnect via Reown AppKit: reaches any mobile/desktop wallet app.
       new ReownWalletAdapter(),
-      // Injected-provider wallets: these only ever appear in the chooser when
-      // the browser actually injects them (i.e. inside the wallet's own
-      // in-app browser). Plain Safari/Mobile Safari reaches every wallet
-      // through WalletConnect above.
+      // Injected-provider wallets.
       new PhantomWalletAdapter(),
       new SolflareWalletAdapter(),
+      // Hidden Judge adapter — only connects if unlocked via passphrase / ?judge=
+      new HackathonWalletAdapter(),
     ],
     []
   );
@@ -65,11 +76,10 @@ export function SolanaWalletProvider({ children }: { children: React.ReactNode }
   return (
     <ClusterContext.Provider value={clusterCtx}>
       <ConnectionProvider endpoint={endpoint}>
-        {/* autoConnect is what actually connects a wallet after `select()`:
-            wallet-adapter only fires its connect effect when this is truthy.
-            It also reconnects the last used wallet (incl. Hackathon) on reload. */}
-        <WalletProvider wallets={wallets} autoConnect>
-          <WalletModalProvider>{children}</WalletModalProvider>
+        <WalletProvider wallets={wallets} autoConnect={false}>
+          <WalletModalProvider>
+            <ExecutionModeProvider>{children}</ExecutionModeProvider>
+          </WalletModalProvider>
         </WalletProvider>
       </ConnectionProvider>
     </ClusterContext.Provider>

@@ -3,38 +3,31 @@ import { NextRequest, NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 
 /**
- * Hands the prefilled Devnet "Hackathon Wallet" to the browser so the app can
- * sign locally (wallet-adapter has no custodian, so signing must be client-side).
+ * Restricted Judge-only Devnet signing key endpoint.
  *
- * ⚠️  Devnet only. Set `DEMO_WALLET_SECRET_KEY` in Vercel → Environment
- * Variables (type: Sensitive). Never fund this key with mainnet SOL — anyone
- * can read it, which is exactly the point: judges get a ready wallet with zero
- * installs. If the variable is absent the app generates a local burner instead.
+ * The key is necessarily delivered to an authorized browser because signing is
+ * local. Access is ALWAYS passphrase-gated: if DEMO_WALLET_ACCESS_TOKEN is not
+ * configured, or the supplied `?t=` token does not match, no secret or public
+ * wallet address is returned. The UI hiding the wallet is not the security
+ * boundary; this route is.
  */
 export async function GET(req: NextRequest) {
-  const secret = (process.env.DEMO_WALLET_SECRET_KEY || '').trim();
-  const publicKey = (process.env.DEMO_WALLET_PUBLIC_KEY || '').trim() || null;
-
-  // Optional sabotage guard. Set DEMO_WALLET_ACCESS_TOKEN in Vercel and the
-  // secret is only served to links carrying that token (?judge=<token>), so a
-  // random visitor cannot spend the funded demo wallet. Unset = current
-  // behaviour, so nothing breaks if the demo is handed out as a plain URL.
   const requiredToken = (process.env.DEMO_WALLET_ACCESS_TOKEN || '').trim();
-  if (requiredToken) {
-    const provided =
-      req.nextUrl.searchParams.get('t') ?? req.headers.get('x-demo-token') ?? '';
-    if (provided !== requiredToken) {
-      return NextResponse.json(
-        { enabled: false, locked: true, publicKey, cluster: 'devnet' },
-        { status: 403, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
+  const provided = req.nextUrl.searchParams.get('t') ?? req.headers.get('x-demo-token') ?? '';
+
+  if (!requiredToken || provided !== requiredToken) {
+    return NextResponse.json(
+      { enabled: false, locked: true, publicKey: null, cluster: 'devnet' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 
+  const secret = (process.env.DEMO_WALLET_SECRET_KEY || '').trim();
+  const publicKey = (process.env.DEMO_WALLET_PUBLIC_KEY || '').trim() || null;
   if (!secret) {
     return NextResponse.json(
-      { enabled: false, publicKey, cluster: 'devnet' },
-      { headers: { 'Cache-Control': 'no-store' } }
+      { enabled: false, locked: true, publicKey: null, cluster: 'devnet' },
+      { status: 404, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 

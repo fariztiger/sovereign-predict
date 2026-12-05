@@ -23,6 +23,7 @@ import { AttentionPosition, KeeperLogEntry, computePositionPnl } from '@/lib/exi
 import { BinaryPosition, TradeRecordEntry } from '@/lib/portfolioTypes';
 import type { PmAmmLedgerEntry } from '@/lib/pmAmmStore';
 import { solscanTxUrl } from '@pm-amm/sdk';
+import { useExecutionMode } from '@/lib/executionMode';
 import { shortSignature, solscanAccount, solscanTx } from '@/lib/explorer';
 
 interface PortfolioDashboardProps {
@@ -134,9 +135,16 @@ export function PortfolioDashboard({
   onOpenTicket,
 }: PortfolioDashboardProps) {
   const [shareNote, setShareNote] = useState<string | null>(null);
+  const { mode, onChainBalances, activeOnChainPubkey } = useExecutionMode();
+  const displayBalance = mode === 'paper' ? balanceUsd : onChainBalances.mUsdc;
+  const visibleTradeRecord = mode === 'paper'
+    ? tradeRecord.filter((entry) => !entry.engine.toLowerCase().includes('pm-amm'))
+    : tradeRecord.filter((entry) => entry.engine.toLowerCase().includes('pm-amm'));
+  const visibleLedger = mode === 'paper' ? [] : pmAmmLedger.filter((entry) => !entry.simulated);
+  const visibleKeeperLogs = mode === 'paper' ? keeperLogs : [];
 
-  const openPerps = positions.filter((p) => p.status === 'OPEN');
-  const openBinary = binaryPositions.filter((b) => b.status === 'OPEN');
+  const openPerps = mode === 'paper' ? positions.filter((p) => p.status === 'OPEN') : [];
+  const openBinary = mode === 'paper' ? binaryPositions.filter((b) => b.status === 'OPEN') : [];
 
   const perpsRows = openPerps.map((pos) => {
     const market = attentionMarkets.find((m) => m.ticker === pos.ticker);
@@ -155,8 +163,8 @@ export function PortfolioDashboard({
   const binaryExposure = openBinary.reduce((s, b) => s + b.costUsd, 0);
   const unrealized =
     perpsRows.reduce((s, r) => s + r.pnl, 0) + binaryRows.reduce((s, r) => s + r.pnl, 0);
-  const realized = tradeRecord.reduce((s, t) => s + (t.pnlUsd ?? 0), 0);
-  const equity = balanceUsd + perpsExposure + binaryExposure + unrealized;
+  const realized = visibleTradeRecord.reduce((s, t) => s + (t.pnlUsd ?? 0), 0);
+  const equity = displayBalance + perpsExposure + binaryExposure + unrealized;
   const openCount = openPerps.length + openBinary.length;
 
   const copyPnlCard = async () => {
@@ -165,7 +173,7 @@ export function PortfolioDashboard({
       `Equity $${equity.toFixed(2)} · open exposure $${(perpsExposure + binaryExposure).toFixed(0)}`,
       `Unrealized ${unrealized >= 0 ? '+' : '-'}$${Math.abs(unrealized).toFixed(2)} · realized ${realized >= 0 ? '+' : '-'}$${Math.abs(realized).toFixed(2)}`,
       `${openCount} open across Mindshare perps / LMSR binaries / pm-AMM`,
-      `Guards: ${autoGuardOnCabal ? 'Cabal auto-arm ON' : 'Cabal auto-arm OFF'} · Shield ${shieldedMode ? 'ON' : 'OFF'}`,
+      `Mode: ${mode.toUpperCase()} · Guards: ${autoGuardOnCabal ? 'Cabal auto-arm ON' : 'Cabal auto-arm OFF'} · Shield ${shieldedMode ? 'ON' : 'OFF'}`,
     ].join('\n');
     try {
       await navigator.clipboard.writeText(text);
@@ -243,16 +251,22 @@ export function PortfolioDashboard({
 
       </div>
 
-      <TruthPanel lastTx={tradeRecord.find((r) => r.signature)?.signature ?? null} />
-      <FundWalletCard />
-      <DevnetWalletPanel />
+      <TruthPanel lastTx={visibleTradeRecord.find((r) => r.signature)?.signature ?? null} />
+      {mode !== 'paper' && <FundWalletCard />}
+      {mode === 'burner' && <DevnetWalletPanel />}
+      {mode !== 'paper' && (
+        <div className="rounded-xl border border-[#14F195]/25 bg-[#14F195]/[0.04] p-3 font-mono text-[11px] text-slate-300">
+          Active Devnet wallet: <span className="text-[#14F195]">{activeOnChainPubkey?.toBase58() ?? 'Connect a wallet'}</span>
+          <span className="ml-3 text-white">{onChainBalances.mUsdc.toFixed(2)} mUSDC · {onChainBalances.sol.toFixed(4)} SOL</span>
+        </div>
+      )}
 
       <div className="glass-card rounded-2xl p-4">
         <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
           <Kpi
             label="Equity"
             value={`$${equity.toFixed(2)}`}
-            sub={`$${balanceUsd.toFixed(0)} free cash`}
+            sub={mode === 'paper' ? `$${displayBalance.toFixed(0)} paper cash` : `${displayBalance.toFixed(2)} mUSDC active balance`}
             Icon={Wallet}
           />
           <Kpi
@@ -271,7 +285,7 @@ export function PortfolioDashboard({
           <Kpi
             label="Realized PnL"
             value={`${realized >= 0 ? '+' : '−'}$${Math.abs(realized).toFixed(2)}`}
-            sub={`${tradeRecord.length} executed trades`}
+            sub={`${visibleTradeRecord.length} executed trades`}
             tone={realized >= 0 ? 'positive' : 'negative'}
             Icon={Coins}
           />
@@ -280,6 +294,7 @@ export function PortfolioDashboard({
 
       {/* Three engines */}
       <div className="grid gap-3 lg:grid-cols-3">
+        {mode === 'paper' && (
         <SectionCard
           title="Mindshare Perps"
           subtitle="Exit-plan protected 0–100 attention index"
@@ -333,7 +348,9 @@ export function PortfolioDashboard({
             ))
           )}
         </SectionCard>
+        )}
 
+        {mode === 'paper' && (
         <SectionCard
           title="Binary outcomes"
           subtitle="LMSR instant + auto take-profit / stop-loss"
@@ -384,7 +401,9 @@ export function PortfolioDashboard({
             ))
           )}
         </SectionCard>
+        )}
 
+        {mode !== 'paper' && (
         <SectionCard
           title="On-chain trades (pm-AMM)"
           subtitle="Every verified devnet fill, newest first — tap Proof to open Solscan"
@@ -392,10 +411,10 @@ export function PortfolioDashboard({
           onGo={onGoToEngine}
           actionLabel="Arena"
         >
-          {pmAmmLedger.length === 0 ? (
+          {visibleLedger.length === 0 ? (
             <EmptyRow text="No on-chain fills yet. Swaps in the pm-AMM arena land here with their signature." />
           ) : (
-            pmAmmLedger.slice(0, 8).map((entry) => (
+            visibleLedger.slice(0, 8).map((entry) => (
               <div
                 key={entry.id}
                 className="rounded-xl border border-white/10 bg-black/30 p-2.5 font-mono text-[10px]"
@@ -438,23 +457,24 @@ export function PortfolioDashboard({
             ))
           )}
         </SectionCard>
+        )}
       </div>
 
       {/* Keeper + record */}
       <div className="grid gap-3 lg:grid-cols-2">
-        <div className="glass-card rounded-2xl p-4">
+        {mode === 'paper' && <div className="glass-card rounded-2xl p-4">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-white">
               <Activity className="h-3.5 w-3.5 text-cyan-300" />
               Oracle keeper log
             </h3>
-            <span className="font-mono text-[10px] text-slate-400">{keeperLogs.length} triggers</span>
+            <span className="font-mono text-[10px] text-slate-400">{visibleKeeperLogs.length} triggers</span>
           </div>
-          {keeperLogs.length === 0 ? (
+          {visibleKeeperLogs.length === 0 ? (
             <EmptyRow text="Guards fire automatically here: harvest, stop-loss, trailing peak, liquidation and Cabal auto-arm." />
           ) : (
             <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-              {keeperLogs.map((log) => (
+              {visibleKeeperLogs.map((log) => (
                 <div
                   key={log.id}
                   className="rounded-lg border border-white/10 bg-black/25 px-2.5 py-1.5 font-mono text-[10px]"
@@ -472,7 +492,7 @@ export function PortfolioDashboard({
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         <div className="glass-card rounded-2xl p-4">
           <div className="mb-2 flex items-center justify-between">
@@ -480,13 +500,13 @@ export function PortfolioDashboard({
               <Coins className="h-3.5 w-3.5 text-[#B829EA]" />
               Trade record
             </h3>
-            <span className="font-mono text-[10px] text-slate-400">{tradeRecord.length} entries</span>
+            <span className="font-mono text-[10px] text-slate-400">{visibleTradeRecord.length} entries</span>
           </div>
-          {tradeRecord.length === 0 ? (
+          {visibleTradeRecord.length === 0 ? (
             <EmptyRow text="Opened and closed trades appear here with engine, fill and realized PnL." />
           ) : (
             <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
-              {tradeRecord.slice(0, 20).map((tr) => (
+              {visibleTradeRecord.slice(0, 20).map((tr) => (
                 <div
                   key={tr.id}
                   className="rounded-lg border border-white/5 bg-black/25 px-2.5 py-1.5 font-mono text-[10px] tabular-nums"

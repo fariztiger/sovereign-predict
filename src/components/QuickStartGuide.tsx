@@ -1,6 +1,7 @@
 'use client';
 
 import { Check, ChevronRight, PlayCircle, X } from 'lucide-react';
+import { useExecutionMode } from '@/lib/executionMode';
 
 export type QuickStartStep = 1 | 2 | 3;
 
@@ -40,6 +41,9 @@ export function QuickStartGuide({
   onDismiss,
   activeStep,
 }: QuickStartGuideProps) {
+  const { mode, setMode } = useExecutionMode();
+  const paperActive = mode === 'paper';
+
   return (
     <div className="sp-fade-in relative overflow-hidden rounded-2xl border border-[#00F0FF]/30 bg-gradient-to-r from-[#08202a]/95 via-[#0b1020]/95 to-[#1b0f2b]/95 p-3 sm:p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -47,13 +51,18 @@ export function QuickStartGuide({
           <PlayCircle className="h-4 w-4 shrink-0 text-[#14F195]" />
           <div>
             <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-white">
-              Judge Demo · 3 steps to a live trade
+              Paper Demo · 3 steps to a simulated fill
             </p>
             <p className="text-[10px] text-slate-400">
-              No signup, no wallet needed. Every button below actually runs.
+              {paperActive ? 'Paper simulator only · no wallet or gas required.' : 'These demo steps use the Paper simulator; your active Devnet wallet is not touched.'}
             </p>
           </div>
         </div>
+        {!paperActive && (
+          <button type="button" onClick={() => setMode('paper')} className="rounded-lg border border-[#00F0FF]/40 bg-[#00F0FF]/10 px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#00F0FF]">
+            Switch to Paper
+          </button>
+        )}
         <button
           type="button"
           onClick={onDismiss}
@@ -73,7 +82,8 @@ export function QuickStartGuide({
               key={step.id}
               type="button"
               onClick={() => onRunStep(step.id)}
-              className={`flex items-start gap-2 rounded-xl border px-2.5 py-2 text-left transition active:scale-[0.99] ${
+              disabled={!paperActive}
+              className={`flex items-start gap-2 rounded-xl border px-2.5 py-2 text-left transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-55 ${
                 done
                   ? 'border-[#14F195]/45 bg-[#14F195]/10'
                   : 'border-white/10 bg-black/30 hover:border-[#00F0FF]/45'

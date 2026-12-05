@@ -18,23 +18,22 @@ import {
   type TransactionSignature,
 } from '@solana/web3.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { loadDemoKeypair } from './demoWallet';
+import { loadJudgeKeypairIfUnlocked } from './demoWallet';
 
 export const HACKATHON_WALLET_NAME = 'Hackathon Wallet' as WalletName<'Hackathon Wallet'>;
 
 type TxOrVersioned = Transaction | VersionedTransaction;
 
 /**
- * Zero-install signer for judges and phone users.
+ * Hidden Judge / Hackathon Demo Wallet Adapter.
  *
- * The keypair is a Devnet burner (prefilled from the server when
- * `DEMO_WALLET_SECRET_KEY` is set, otherwise generated and remembered locally).
- * It implements the full wallet-adapter surface, so every existing code path —
- * partialSign, AnchorProvider, signMessage — works unchanged.
+ * Strictly gated behind `loadJudgeKeypairIfUnlocked()`. If the user has not
+ * unlocked via `?judge=<passphrase>` or the secret Judge Passphrase input,
+ * `connect()` refuses to load or invent any keypair.
  */
 export class HackathonWalletAdapter extends BaseWalletAdapter<'Hackathon Wallet'> {
   name = HACKATHON_WALLET_NAME;
-  url = 'https://sovereign-predict-iota.vercel.app';
+  url = 'https://tsp-sp.vercel.app';
   icon = '/images/logo-square.png';
   readyState = WalletReadyState.Loadable;
   supportedTransactionVersions: SupportedTransactionVersions = null;
@@ -55,12 +54,15 @@ export class HackathonWalletAdapter extends BaseWalletAdapter<'Hackathon Wallet'
     if (this.connected || this._connecting) return;
     this._connecting = true;
     try {
-      const { keypair } = await loadDemoKeypair();
+      const keypair = await loadJudgeKeypairIfUnlocked();
+      if (!keypair) {
+        throw new Error('Judge demo wallet is locked. Unlock with a valid judge passphrase first.');
+      }
       this._keypair = keypair;
       this._publicKey = keypair.publicKey;
       this.emit('connect', keypair.publicKey);
     } catch (error) {
-      this.emit('error', new WalletError('Could not open the Hackathon Wallet', error));
+      this.emit('error', new WalletError('Judge demo wallet is locked', error));
       throw error;
     } finally {
       this._connecting = false;
@@ -94,7 +96,6 @@ export class HackathonWalletAdapter extends BaseWalletAdapter<'Hackathon Wallet'
 
   async signMessage(message: Uint8Array): Promise<Uint8Array> {
     if (!this._keypair) throw new WalletNotConnectedError();
-    // web3.js Keypair exposes no signer, so sign the ed25519 seed directly.
     return ed25519.sign(message, this._keypair.secretKey.slice(0, 32));
   }
 

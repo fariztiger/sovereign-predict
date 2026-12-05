@@ -1,7 +1,12 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { Connection } from '@solana/web3.js';
+import { ComputeBudgetProgram, Connection, PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
+import { useWallet } from '@solana/wallet-adapter-react';
+import { AnchorProvider } from '@anchor-lang/core';
+import { CU, PmAmmClient } from '@pm-amm/sdk';
+import { useExecutionMode } from '@/lib/executionMode';
+import { swapAtaInstructions } from '@/lib/swapAtas';
 import {
   Activity,
   ArrowDownRight,
@@ -73,14 +78,13 @@ import {
   OgPassStatus,
   hasOgAccess,
 } from '@/lib/ogPass';
-import { PM_AMM_MARKET_DATA_SIZE, minOutput, quoteSwap } from '@/lib/pmAmmHelpers';
+import { PM_AMM_MARKET_DATA_SIZE, PM_AMM_DEVNET_MUSDC_MINT, PM_AMM_PROGRAM_ID, minOutput, quoteSwap } from '@/lib/pmAmmHelpers';
 import {
   BurnerBalances,
   createKeypairClient,
   ensureDevnetSol,
   fetchBurnerBalances,
   requestDevnetFaucet,
-  resolveTradingKeypair,
 } from '@/lib/pmAmmBurner';
 import { BinaryGuardConfig, DEFAULT_BINARY_GUARD, evaluateBinaryGuard, BINARY_GUARD_LABEL } from '@/lib/binaryGuard';
 import {
@@ -277,6 +281,9 @@ export function TradingTerminal() {
   const [shieldedMode, setShieldedMode] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const toast = useToast();
+  const wallet = useWallet();
+  const execution = useExecutionMode();
+  const { mode } = execution;
   const [balanceUsd, setBalanceUsd] = useState(2500);
   const [showDepositModal, setShowDepositModal] = useState(false);
 
@@ -433,18 +440,19 @@ export function TradingTerminal() {
     });
   }
 
-  // Load Devnet burner balances on mount
+  // Refresh only the active mode's on-chain account; Paper never reads a wallet.
   const refreshBurner = useCallback(async () => {
-    try {
-      const kp = await resolveTradingKeypair();
-      setBurnerPubkey(kp.publicKey.toBase58());
-      const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
-      const bals = await fetchBurnerBalances(conn, kp.publicKey);
-      setBurnerBalances(bals);
-    } catch {
-      // safe fallback when sandbox blocks devnet
+    const active = execution.activeOnChainPubkey;
+    if (!active || mode === 'paper') {
+      setBurnerPubkey(null);
+      setBurnerBalances({ sol: 0, mUsdc: 0 });
+      return;
     }
-  }, []);
+    setBurnerPubkey(active.toBase58());
+    const conn = execution.devnetConnection;
+    const bals = await fetchBurnerBalances(conn, active).catch(() => ({ sol: 0, mUsdc: 0 }));
+    setBurnerBalances(bals);
+  }, [execution.activeOnChainPubkey, execution.devnetConnection, mode]);
 
   // Sync Live Pump.fun (DexScreener) & Polymarket (Gamma API) snapshots
   const syncLiveFeeds = useCallback(async () => {
@@ -733,8 +741,8 @@ export function TradingTerminal() {
         qNo: activeBinaryMarket.qNo,
         b: activeBinaryMarket.b,
         venueLabel:
-          binaryEngine === 'pm_amm'
-            ? '$PREDICT pm-AMM Curve Depth'
+          mode !== 'paper'
+            ? '$PREDICT pm-AMM Live Pool Quote'
             : 'LMSR Instant Book Depth',
       });
     }
@@ -758,6 +766,7 @@ export function TradingTerminal() {
     orderMode,
     activeBinaryMarket,
     binaryEngine,
+    mode,
     selectedLinkedToken,
     activeAttentionMarket,
   ]);
@@ -858,6 +867,11 @@ export function TradingTerminal() {
   };
 
   const handleOpenPerpOrder = (sizeOverride?: number) => {
+    if (mode !== 'paper') {
+      setOrderFeedback('Mindshare Perps are simulated only. Switch the navbar to Paper before trading.');
+      toast.error('Paper mode required', 'This engine is off-chain and cannot spend Devnet/Burner funds.');
+      return;
+    }
     const sizeUsd = sizeOverride ?? amountUsd;
     if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
       setOrderFeedback('Invalid USDC amount or insufficient Available Balance.');
@@ -1056,208 +1070,111 @@ export function TradingTerminal() {
 
   const handlePlaceBinaryOrder = async (sizeOverride?: number) => {
     const sizeUsd = sizeOverride ?? amountUsd;
-    if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
-      setOrderFeedback('Enter a valid USDC amount within Available Balance.');
-      toast.error('Order not sent', `$${sizeUsd} is above your $${balanceUsd.toFixed(2)} balance.`);
-      return;
-    }
-
-    if (binaryEngine === 'pm_amm') {
-      setPmAmmTxLoading(true);
-      setOrderFeedback('Building $PREDICT pm-AMM Devnet transaction…');
-      const pendingId = toast.pending(
-        'Signing Devnet swap…',
-        `${binarySide} · $${sizeUsd} · pm-AMM on-chain`
-      );
-      try {
-        const kp = await resolveTradingKeypair();
-        const conn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
-        const walletShort = `${kp.publicKey.toBase58().slice(0, 4)}…${kp.publicKey.toBase58().slice(-4)}`;
-
-        // Preflight: an on-chain swap needs BOTH gas (SOL) and the pool token
-        // (mUSDC). Without this check the failure surfaced as a generic RPC
-        // error and looked like the wallet was never used at all.
-        const preflight = await fetchBurnerBalances(conn, kp.publicKey).catch(() => null);
-
-        if (preflight && preflight.mUsdc <= 0) {
-          toast.settle(
-            pendingId,
-            'error',
-            `No mUSDC in ${walletShort}`,
-            'Claim devnet mUSDC from Deposit → Devnet Faucet, then retry. Filled on LMSR Instant instead (paper, not on-chain).'
-          );
-          setTradeAlert({
-            kind: 'error',
-            title: 'No mUSDC in this wallet',
-            message: `The on-chain trade needs mUSDC in ${walletShort} to swap against the pool. It was filled on LMSR Instant instead — paper, not on-chain.`,
-            detail: 'Claim 1,000 mUSDC from the devnet faucet, then execute again for a real signature.',
-            actions: [{ label: 'Claim mUSDC now', onClick: () => void handleFaucetClaim(), tone: 'primary' }, { label: 'Close', tone: 'ghost' }],
-          });
-          executeLmsrBinaryOrder(sizeUsd);
-          setPmAmmTxLoading(false);
-          return;
-        }
-
-        // Zero-dead-end gas: top up silently before signing.
-        if ((preflight?.sol ?? burnerBalances.sol) < 0.002) {
-          const funded = await ensureDevnetSol(conn, kp.publicKey);
-          if (!funded.ok) {
-            throw new Error(
-              `No Devnet SOL for gas (${funded.error ?? 'airdrop blocked'}) — filled on LMSR Instant instead, off-chain.`
-            );
-          }
-          await refreshBurner();
-        }
-
-        const client = createKeypairClient(conn, kp);
-        // Bind to the pool the user selected in the arena (never blindly markets[0]).
-        const selectedPool = resolvePmAmmPool();
-
-        // Only reach for the full getProgramAccounts scan when we truly have no
-        // pool picked — on a devnet with thousands of pools that scan alone can
-        // cost 10+ seconds, which is not what "Solana speed" should look like.
-        let activePool: { publicKey: import('@solana/web3.js').PublicKey; account: import('@pm-amm/sdk').MarketAccount } | undefined;
-        if (selectedPool) {
-          const fetched = await client.fetchMarket(new (await import('@solana/web3.js')).PublicKey(selectedPool.publicKey));
-          if (fetched) activePool = { publicKey: new (await import('@solana/web3.js')).PublicKey(selectedPool.publicKey), account: fetched };
-        }
-        if (!activePool) {
-          const pools = await client.fetchAllMarkets(PM_AMM_MARKET_DATA_SIZE);
-          if (pools.length === 0) {
-            throw new Error('No live Devnet pm-AMM pools returned — switched to LMSR Instant.');
-          }
-          activePool = pools.find((m) => !m.account.resolved) ?? pools[0];
-        }
-
-        const usdcRaw = Math.round(sizeUsd * 1_000_000);
-        const direction = binarySide === 'YES' ? 'usdcToYes' : 'usdcToNo';
-        const q = quoteSwap(activePool.account, direction, usdcRaw);
-        const minOut = minOutput(q, 200);
-        const sig = await client.send.swap(activePool.publicKey, direction, usdcRaw, minOut);
-        appendPmAmmLedger({
-          kind: 'swap',
-          label: `Ticket ${binarySide} $${sizeUsd}`,
-          sig: String(sig),
-          marketName: selectedPool?.name,
-        });
-        setOrderFeedback(
-          `pm-AMM Devnet swap confirmed on ${selectedPool?.name ?? activePool.publicKey.toBase58().slice(0, 8)}: ${String(sig).slice(0, 12)}…`
-        );
-        const sigStr = String(sig);
-        // Record the on-chain fill with its signature so Portfolio can prove it.
-        setTradeRecord((prev) => [
-          {
-            id: `tr-${Date.now()}`,
-            timestamp: new Date().toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit',
-            }),
-            engine: 'pm-AMM Devnet',
-            asset: (selectedPool?.name ?? 'pm-AMM pool').slice(0, 34),
-            action: `BUY ${binarySide}`,
-            amountUsd: sizeUsd,
-            fillLabel: `on-chain · ${shortSignature(sigStr)}`,
-            signature: sigStr,
-            cluster: 'devnet',
-          },
-          ...prev,
-        ]);
-        toast.settle(
-          pendingId,
-          'success',
-          'Trade confirmed on Devnet',
-          `${binarySide} · $${sizeUsd} · sig ${shortSignature(sigStr)}`,
-          { href: solscanTx(sigStr, 'devnet'), label: 'Proof on Solscan' }
-        );
-        setQuickStartMark(3);
-        await refreshBurner();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Devnet RPC unavailable';
-        const recoverable = /SOL|gas|RPC|blocked|unavailable|No live|<html/i.test(msg);
-        if (recoverable) {
-          setBinaryEngine('lmsr');
-          executeLmsrBinaryOrder(sizeUsd);
-          setOrderFeedback(`${msg} Executed the same ${binarySide} order on LMSR Instant instead.`);
-          toast.settle(
-            pendingId,
-            'info',
-            'Fell back to LMSR Instant',
-            `${msg.slice(0, 90)} — same ${binarySide} order filled off-chain.`
-          );
-        } else {
-          // A timed-out confirmation usually means the swap landed anyway.
-          const stuckSig = extractSignatureFromError(err);
-          if (stuckSig) {
-            const verifyConn = new Connection(`${window.location.origin}/api/rpc?cluster=devnet`, 'confirmed');
-            const { outcome, error } = await confirmSignatureOutcome(verifyConn, stuckSig);
-            if (outcome === 'success') {
-              setOrderFeedback(`pm-AMM swap confirmed (late): ${stuckSig.slice(0, 12)}…`);
-              setTradeRecord((prev) => [
-                {
-                  id: `tr-${Date.now()}`,
-                  timestamp: new Date().toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                  }),
-                  engine: 'pm-AMM Devnet',
-                  asset: 'pm-AMM pool',
-                  action: `BUY ${binarySide}`,
-                  amountUsd: sizeUsd,
-                  fillLabel: 'on-chain (late confirm)',
-                  pnlUsd: 0,
-                  signature: stuckSig,
-                  cluster: 'devnet' as const,
-                },
-                ...prev,
-              ]);
-              toast.settle(pendingId, 'success', 'Filled on-chain', 'The client confirm timed out, but the swap is confirmed on devnet.', {
-                href: solscanTx(stuckSig),
-                label: 'Proof on Solscan',
-              });
-              return;
-            }
-            if (outcome === 'unknown') {
-              setOrderFeedback(`pm-AMM swap submitted, unconfirmed: ${stuckSig.slice(0, 12)}…`);
-              toast.settle(pendingId, 'info', 'Submitted, not yet confirmed', 'Signature saved — verify on Solscan before retrying.', {
-                href: solscanTx(stuckSig),
-                label: 'Check Solscan',
-              });
-              return;
-            }
-            void error;
-          }
-
-          setOrderFeedback(msg);
-          toast.settle(pendingId, 'error', 'Trade failed', msg.slice(0, 110));
-          const gasBlocked = isGasIssue(msg);
-          setTradeAlert({
-            kind: 'error',
-            title: gasBlocked
-              ? 'Not enough SOL to pay the devnet fee'
-              : isMusdcIssue(msg)
-                ? 'No mUSDC in this wallet'
-                : 'That trade did not go through',
-            message: gasBlocked
-              ? 'Devnet fees are paid in SOL, and the RPC airdrop is closed. Top up the wallet, or turn Paper mode on to finish instantly without gas.'
-              : 'The on-chain swap was rejected. The order fell back to a paper fill so nothing is lost.',
-            detail: msg,
-            actions: gasBlocked
-              ? [
-                  { label: 'Open SOL faucet', href: 'https://faucet.solana.com/', tone: 'primary' },
-                  { label: 'Close', tone: 'ghost' },
-                ]
-              : [{ label: 'Got it', tone: 'primary' }],
-          });
-        }
-      } finally {
-        setPmAmmTxLoading(false);
+    if (mode === 'paper') {
+      if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
+        setOrderFeedback('Enter a valid amount within your Paper balance.');
+        toast.error('Paper order not sent', `$${sizeUsd} is above your $${balanceUsd.toFixed(2)} paper balance.`);
+        return;
       }
+      executeLmsrBinaryOrder(sizeUsd);
       return;
     }
 
-    executeLmsrBinaryOrder(sizeUsd);
+    const activePubkey = execution.activeOnChainPubkey;
+    const { mUsdc, sol } = execution.onChainBalances;
+    if (!activePubkey) {
+      setOrderFeedback(mode === 'devnet' ? 'Connect your wallet in the navbar before trading.' : 'Burner wallet is initializing.');
+      toast.error('Wallet required', 'Connect your Devnet wallet, or select Burner in the navbar.');
+      return;
+    }
+    if (!Number.isFinite(sizeUsd) || sizeUsd <= 0 || sizeUsd > mUsdc) {
+      setOrderFeedback(`Insufficient mUSDC. Available: ${mUsdc.toFixed(2)}.`);
+      toast.error('Insufficient mUSDC', `This on-chain order needs $${sizeUsd.toFixed(2)}; active wallet has ${mUsdc.toFixed(2)} mUSDC.`);
+      return;
+    }
+    if (sol < 0.002) {
+      setOrderFeedback('Fund the active wallet with Devnet SOL for transaction fees.');
+      toast.error('Devnet SOL required', 'On-chain swaps need SOL gas. Open Deposit/Faucet from the top bar.');
+      return;
+    }
+
+    const selectedPool = resolvePmAmmPool();
+    if (!selectedPool) {
+      toast.error('No selected pm-AMM pool', 'Choose a live pm-AMM pool before placing an on-chain binary order.');
+      return;
+    }
+
+    setPmAmmTxLoading(true);
+    setOrderFeedback('Building on-chain $PREDICT pm-AMM swap…');
+    const pendingId = toast.pending('Requesting wallet signature…', `${binarySide} · ${sizeUsd} mUSDC · ${mode}`);
+    try {
+      const conn = execution.devnetConnection;
+      const marketKey = new PublicKey(selectedPool.publicKey);
+      const readClient = PmAmmClient.readOnly(conn, PM_AMM_PROGRAM_ID, PM_AMM_DEVNET_MUSDC_MINT);
+      const market = await readClient.fetchMarket(marketKey);
+      if (!market) throw new Error('Selected pm-AMM pool is no longer available. Refresh the pool list.');
+      const signer = activePubkey;
+      const direction = binarySide === 'YES' ? 'usdcToYes' : 'usdcToNo';
+      const rawIn = Math.round(sizeUsd * 1_000_000);
+      const quote = quoteSwap(market, direction, rawIn);
+      const minOut = minOutput(quote, 200);
+      const swapIx = await readClient.ix.swap({
+        signer, market: marketKey, direction, amountIn: rawIn, minOutput: minOut,
+        creatorAuthority: new PublicKey(market.authority),
+      });
+      const tx = new Transaction().add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
+        ...swapAtaInstructions({
+          signer, creator: new PublicKey(market.authority),
+          collateralMint: PM_AMM_DEVNET_MUSDC_MINT, yesMint: market.yesMint, noMint: market.noMint,
+        }),
+        swapIx
+      );
+      tx.feePayer = signer;
+      tx.recentBlockhash = (await conn.getLatestBlockhash('confirmed')).blockhash;
+      let signed: Transaction | VersionedTransaction = tx;
+      const localSigner = mode === 'burner'
+        ? execution.burnerKeypair
+        : mode === 'devnet' && execution.judgeUnlocked && execution.judgeKeypair?.publicKey.equals(signer)
+          ? execution.judgeKeypair
+          : null;
+      if (localSigner) tx.sign(localSigner);
+      else {
+        if (!wallet.connected || !wallet.publicKey?.equals(signer) || !wallet.signTransaction) {
+          throw new Error('Connect the active Devnet wallet in the navbar before signing.');
+        }
+        signed = await wallet.signTransaction(tx);
+      }
+      const signature = await conn.sendRawTransaction(signed.serialize(), { maxRetries: 3 });
+      appendPmAmmLedger({ kind: 'swap', label: `Ticket ${binarySide} $${sizeUsd}`, sig: signature, marketName: selectedPool.name });
+      setTradeRecord((prev) => [{
+        id: `tr-${Date.now()}`, timestamp: new Date().toLocaleTimeString(), engine: 'pm-AMM Devnet',
+        asset: selectedPool.name.slice(0, 34), action: `BUY ${binarySide}`, amountUsd: sizeUsd,
+        fillLabel: `submitted · ${shortSignature(signature)}`, signature, cluster: 'devnet',
+      }, ...prev]);
+      setOrderFeedback(`Submitted ${binarySide} pm-AMM swap: ${shortSignature(signature)} · confirming in background.`);
+      toast.settle(pendingId, 'success', 'Swap submitted on Devnet', `${binarySide} · ${sizeUsd} mUSDC · ${shortSignature(signature)}`, { href: solscanTx(signature, 'devnet'), label: 'View transaction' });
+      setQuickStartMark(3);
+      void confirmSignatureOutcome(conn, signature, { timeoutMs: 45_000, pollMs: 700 }).then(({ outcome, error }) => {
+        if (outcome === 'success') {
+          setOrderFeedback(`pm-AMM ${binarySide} swap confirmed · ${shortSignature(signature)}`);
+          setTradeRecord((prev) => prev.map((item) => item.signature === signature ? { ...item, fillLabel: `confirmed · ${shortSignature(signature)}` } : item));
+          void execution.refreshOnChainBalances();
+        } else if (outcome === 'failed') {
+          setOrderFeedback(`On-chain swap failed: ${error ?? 'transaction rejected'}`);
+          toast.error('On-chain swap rejected', error ?? 'The network rejected the transaction. No Paper fill was created.');
+        } else {
+          setOrderFeedback(`Swap submitted, confirmation pending · ${shortSignature(signature)}. Check Solscan before retrying.`);
+        }
+      }).catch(() => undefined);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'On-chain swap failed.';
+      setOrderFeedback(message);
+      toast.settle(pendingId, 'error', 'On-chain swap failed', message.slice(0, 140));
+      setTradeAlert({ kind: 'error', title: 'On-chain swap failed', message, detail: 'No simulated LMSR trade was created. Resolve the wallet, balance, or pool issue and retry.' });
+    } finally {
+      setPmAmmTxLoading(false);
+    }
   };
 
   const handleCloseBinaryPosition = (
@@ -1609,18 +1526,32 @@ export function TradingTerminal() {
     }
   };
 
-  const binaryPrices = lmsrPrices(
+  const pmPool = useMemo(() => {
+    const selected = resolvePmAmmPool();
+    if (selected) return selected;
+    return pmPools.find((pool) => !pool.resolved && !pool.isExpired) ?? pmPools[0] ?? null;
+  }, [pmPools]);
+
+  const paperBinaryPrices = lmsrPrices(
     activeBinaryMarket.qYes,
     activeBinaryMarket.qNo,
     activeBinaryMarket.b
   );
-  const binaryQuote = solveSharesForBudget(
+  const pmAmmYesPrice = pmPool?.yesPrice ?? 0.5;
+  const binaryPrices = mode === 'paper'
+    ? paperBinaryPrices
+    : { yes: pmAmmYesPrice, no: 1 - pmAmmYesPrice };
+  const paperBinaryQuote = solveSharesForBudget(
     activeBinaryMarket.qYes,
     activeBinaryMarket.qNo,
     activeBinaryMarket.b,
     binarySide,
     amountUsd
   );
+  const liveAvgPrice = binarySide === 'YES' ? binaryPrices.yes : binaryPrices.no;
+  const binaryQuote = mode === 'paper'
+    ? paperBinaryQuote
+    : { shares: liveAvgPrice > 0 ? amountUsd / liveAvgPrice : 0, avgPrice: liveAvgPrice };
 
   /* ---- Step 3: unified opportunity scanner ---- */
   const opportunities = useMemo<RadarOpportunity[]>(() => {
@@ -1709,12 +1640,6 @@ export function TradingTerminal() {
       }
     : null;
 
-  const pmPool = useMemo(() => {
-    const selected = resolvePmAmmPool();
-    if (selected) return selected;
-    return pmPools.find((pool) => !pool.resolved && !pool.isExpired) ?? pmPools[0] ?? null;
-  }, [pmPools]);
-
   const handleTradeLinked = () => {
     if (!linkedBinary) return;
     setSelectedBinaryId(linkedBinary.binary.id);
@@ -1723,12 +1648,16 @@ export function TradingTerminal() {
     setOrderFeedback(`Switched to the binary contract for $${activeAttentionMarket.ticker}.`);
   };
 
-  /* ---- Mobile pill metrics ---- */
-  const openPositionsCount =
-    positions.filter((p) => p.status === 'OPEN').length +
-    binaryPositions.filter((b) => b.status === 'OPEN').length;
+  /* ---- Mode-scoped positions and mobile pill metrics ---- */
+  const activeTradeRecord = mode === 'paper'
+    ? tradeRecord.filter((entry) => !entry.engine.toLowerCase().includes('pm-amm'))
+    : tradeRecord.filter((entry) => entry.engine.toLowerCase().includes('pm-amm'));
+  const openPositionsCount = mode === 'paper'
+    ? positions.filter((p) => p.status === 'OPEN').length + binaryPositions.filter((b) => b.status === 'OPEN').length
+    : 0;
 
   const navUnrealizedUsd = useMemo(() => {
+    if (mode !== 'paper') return 0;
     const perpsPnl = positions
       .filter((p) => p.status === 'OPEN')
       .reduce((sum, pos) => {
@@ -1754,7 +1683,7 @@ export function TradingTerminal() {
         return sum + (bp.shares * mark - bp.costUsd);
       }, 0);
     return perpsPnl + binaryPnl;
-  }, [positions, binaryPositions, attentionMarkets, binaryMarkets]);
+  }, [mode, positions, binaryPositions, attentionMarkets, binaryMarkets]);
 
   const mobileNavActive: MobileNavKey =
     headerTab === 'portfolio'
@@ -1769,7 +1698,7 @@ export function TradingTerminal() {
     theme,
     ogUnlocked,
     onOpenOgModal: () => setShowOgModal(true),
-    balanceUsd,
+    balanceUsd: mode === 'paper' ? balanceUsd : execution.onChainBalances.mUsdc,
     amountUsd,
     onAmountChange: (value: number) => {
       setAmountUsd(value);
@@ -1781,6 +1710,7 @@ export function TradingTerminal() {
     binaryMarket: activeBinaryMarket,
     binaryPrices,
     binaryQuote,
+    executionMode: mode,
     perpDirection,
     onDirectionChange: setPerpDirection,
     leverage,
@@ -1789,7 +1719,7 @@ export function TradingTerminal() {
     onExitPlanChange: setExitPlan,
     binarySide,
     onBinarySideChange: setBinarySide,
-    binaryEngine,
+    binaryEngine: (mode === 'paper' ? 'lmsr' : 'pm_amm') as 'lmsr' | 'pm_amm',
     onBinaryEngineChange: setBinaryEngine,
     pmPoolLabel: pmPool ? pmPool.name : null,
     pmPoolRemainingSecs: pmPool ? pmPool.remainingSecs : null,
@@ -1811,7 +1741,14 @@ export function TradingTerminal() {
       setLeftTab('pm_amm_arena');
       setHeaderTab('pmamm');
     },
-    onExecutePerp: () => handleOpenPerpOrder(),
+    onExecutePerp: () => {
+      if (mode !== 'paper') {
+        setOrderFeedback('Mindshare Perps currently settle in the off-chain simulator. Switch the navbar to Paper mode to use this engine.');
+        toast.error('Paper mode required', 'Mindshare Perps are simulated. Switch to Paper in the navbar before opening a position.');
+        return;
+      }
+      handleOpenPerpOrder();
+    },
     onExecuteBinary: () => void handlePlaceBinaryOrder(),
   };
 
@@ -2853,7 +2790,7 @@ export function TradingTerminal() {
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Trade Record ({tradeRecord.length})
+                  Trade Record ({activeTradeRecord.length})
                   <span className="ml-2 font-mono text-[9px] font-normal text-slate-500">
                     paper fills · on-chain swaps are in Portfolio → On-chain trades
                   </span>
@@ -2869,6 +2806,9 @@ export function TradingTerminal() {
             </div>
 
             {rightRecordTab === 'open' ? (
+              mode !== 'paper' ? (
+                <p className="py-2 text-xs text-slate-400">Paper positions are hidden while Devnet/Burner is active. On-chain pm-AMM fills are recorded under Portfolio → On-chain trades.</p>
+              ) : (
               positions.filter((p) => p.status === 'OPEN').length === 0 &&
               binaryPositions.filter((b) => b.status === 'OPEN').length === 0 ? (
                 <p className="py-2 text-xs text-slate-400">
@@ -2977,13 +2917,14 @@ export function TradingTerminal() {
                     })}
                 </div>
               )
-            ) : tradeRecord.length === 0 ? (
+              )
+            ) : activeTradeRecord.length === 0 ? (
               <p className="py-2 text-xs text-slate-400">
                 No executed trades recorded yet. Every opened and closed trade logs here automatically.
               </p>
             ) : (
               <div className="max-h-56 space-y-1.5 overflow-y-auto">
-                {tradeRecord.slice(0, 12).map((tr) => (
+                {activeTradeRecord.slice(0, 12).map((tr) => (
                   <div
                     key={tr.id}
                     className="flex items-center justify-between gap-2 rounded-lg border border-white/5 bg-black/25 px-2.5 py-1.5 font-mono text-[10px] tabular-nums"
@@ -3072,7 +3013,7 @@ export function TradingTerminal() {
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Coins className="h-4 w-4 text-cyan-400" />
-                <h3 className="font-mono text-sm font-bold text-white">Deposit / Devnet Faucet</h3>
+                <h3 className="font-mono text-sm font-bold text-white">{mode === 'paper' ? 'Paper Wallet · Virtual Margin' : mode === 'burner' ? 'Burner Wallet · Devnet Funding' : 'Devnet Wallet · Funding'}</h3>
               </div>
               <button
                 type="button"
@@ -3084,7 +3025,7 @@ export function TradingTerminal() {
             </div>
 
             <div className="space-y-3 font-mono text-xs">
-              <div className="rounded-xl border border-[#1E293B] bg-[#0F1520] p-3">
+              {mode !== 'paper' && <div className="rounded-xl border border-[#1E293B] bg-[#0F1520] p-3">
                 <div className="text-[10px] text-slate-400">Devnet trading wallet (signs every on-chain trade)</div>
                 <div className="mt-1 break-all text-[11px] text-cyan-300">
                   {burnerPubkey || 'Initializing…'}
@@ -3116,18 +3057,18 @@ export function TradingTerminal() {
                   faucet below (or from a wallet that already holds it). Both must be above zero
                   before an on-chain swap can run.
                 </p>
-              </div>
+              </div>}
 
-              <button
+              {mode !== 'paper' && <button
                 type="button"
                 disabled={faucetLoading}
                 onClick={handleFaucetClaim}
                 className="w-full rounded-xl bg-emerald-500 py-2.5 font-bold text-black hover:bg-emerald-400 disabled:opacity-50"
               >
                 {faucetLoading ? 'Requesting 1,000 mUSDC…' : 'Claim 1,000 mUSDC (Devnet Faucet)'}
-              </button>
+              </button>}
 
-              <button
+              {mode === 'paper' && <button
                 type="button"
                 onClick={() => {
                   setBalanceUsd((b) => b + 1000);
@@ -3136,7 +3077,7 @@ export function TradingTerminal() {
                 className="w-full rounded-xl border border-cyan-500/40 bg-cyan-500/10 py-2.5 font-bold text-cyan-300 hover:bg-cyan-500/20"
               >
                 Top Up +$1,000.00 USDC Paper Margin
-              </button>
+              </button>}
             </div>
           </div>
         </div>

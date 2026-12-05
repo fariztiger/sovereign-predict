@@ -1,9 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { Bell, BookOpen, KeyRound, Plus, Shield } from 'lucide-react';
+import { Bell, BookOpen, Droplets, KeyRound, Plus, Shield } from 'lucide-react';
 import { OgPassStatus, hasOgAccess } from '@/lib/ogPass';
-
+import { useExecutionMode } from '@/lib/executionMode';
+import { ModeSwitcher } from './ModeSwitcher';
 import { WalletButton } from './WalletButton';
 
 export type HeaderTab = 'screener' | 'binary' | 'perps' | 'pmamm' | 'portfolio';
@@ -36,6 +37,7 @@ export function HeaderBar({
   onOpenOgModal,
 }: HeaderBarProps) {
   const ogUnlocked = hasOgAccess(ogStatus);
+  const { mode, activeOnChainPubkey, onChainBalances } = useExecutionMode();
 
   const tabs: Array<{ id: HeaderTab; label: string; short: string }> = [
     { id: 'screener', label: 'Discover', short: 'Discover' },
@@ -44,6 +46,14 @@ export function HeaderBar({
     { id: 'pmamm', label: 'pm-AMM', short: 'pm-AMM' },
     { id: 'portfolio', label: 'Portfolio', short: 'Portfolio' },
   ];
+
+  // Show the balance belonging ONLY to the active mode!
+  const balanceChipLabel =
+    mode === 'paper'
+      ? `$${balanceUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} Paper Margin`
+      : activeOnChainPubkey
+        ? `${onChainBalances.mUsdc.toLocaleString('en-US', { maximumFractionDigits: 0 })} mUSDC · ${onChainBalances.sol.toFixed(2)} SOL`
+        : `0 mUSDC · 0 SOL`;
 
   return (
     <header className="sticky top-0 z-40 border-b border-white/10 bg-[#07070D]/90 backdrop-blur-xl">
@@ -62,13 +72,10 @@ export function HeaderBar({
               <span className="whitespace-nowrap text-[13px] font-bold tracking-[0.06em] text-white">
                 SOVEREIGN PREDICT
               </span>
-              <span className="hidden rounded-full border border-[#14F195]/35 bg-[#14F195]/10 px-2 py-0.5 font-mono text-[9px] font-semibold text-[#14F195] xl:inline-flex">
-                DEVNET
-              </span>
             </div>
           </Link>
 
-          {/* Nav — own row on phones, inline from sm */}
+          {/* Nav — desktop inline */}
           <nav
             aria-label="Sections"
             className="no-scrollbar order-3 hidden shrink-0 overflow-x-auto px-1 lg:order-2 lg:flex lg:w-auto lg:overflow-visible lg:px-0"
@@ -120,25 +127,37 @@ export function HeaderBar({
             <button
               type="button"
               onClick={onOpenDeposit}
-              title="Available balance & Devnet faucet"
+              title={
+                mode === 'paper'
+                  ? 'Virtual paper balance — click to top up'
+                  : 'Active wallet Devnet mUSDC & SOL — click to fund or drip faucet'
+              }
               className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] px-2 font-mono text-[11px] font-bold text-white transition hover:border-[#00F0FF]/45 active:scale-95 tabular-nums sm:gap-1.5 sm:px-2.5 sm:text-xs"
             >
-              <span>${balanceUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>
-              <Plus className="h-3.5 w-3.5 text-[#00F0FF]" />
+              <span className="max-w-[148px] truncate">{balanceChipLabel}</span>
+              {mode === 'burner' ? (
+                <span className="inline-flex items-center gap-1 text-amber-300"><Droplets className="h-3.5 w-3.5" /><span className="hidden xl:inline">Faucet</span></span>
+              ) : (
+                <Plus className="h-3.5 w-3.5 text-[#00F0FF]" />
+              )}
             </button>
 
             <button
               type="button"
               onClick={onToggleShielded}
-              title={shieldedMode ? 'Sovereign Shield active (click to disable)' : 'Enable Sovereign Shield'}
-              className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2 text-xs font-semibold transition active:scale-95 sm:px-2.5 ${
+              title={
+                shieldedMode
+                  ? 'Sovereign Shield active (click to disable)'
+                  : 'Enable Sovereign Shield'
+              }
+              className={`hidden h-9 items-center gap-1 rounded-xl border px-2 text-xs font-semibold transition active:scale-95 sm:inline-flex sm:px-2.5 ${
                 shieldedMode
                   ? 'border-[#14F195]/50 bg-[#14F195]/15 text-[#14F195]'
                   : 'border-white/10 bg-white/[0.04] text-slate-400 hover:text-white'
               }`}
             >
               <Shield className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Shield {shieldedMode ? 'ON' : 'OFF'}</span>
+              <span className="hidden xl:inline">Shield {shieldedMode ? 'ON' : 'OFF'}</span>
             </button>
 
             <button
@@ -152,10 +171,14 @@ export function HeaderBar({
               }`}
             >
               <KeyRound className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">{ogUnlocked ? 'OG Active' : 'OG Pass'}</span>
+              <span className="hidden 2xl:inline">{ogUnlocked ? 'OG Active' : 'OG Pass'}</span>
             </button>
 
-            <WalletButton />
+            {/* Single Exclusive Mode Switcher */}
+            <ModeSwitcher />
+
+            {/* Mode-Aware Wallet Action */}
+            <WalletButton onOpenFaucet={onOpenDeposit} />
           </div>
         </div>
       </div>

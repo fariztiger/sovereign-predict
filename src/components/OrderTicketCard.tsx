@@ -24,6 +24,7 @@ import { TermBadge } from './TermBadge';
 import { ExitPlanPanel } from './ExitPlanPanel';
 import { OrderBookDepthBar } from './OrderBookDepthBar';
 import { PayoffBar } from './PayoffBar';
+import type { ExecutionMode } from '@/lib/executionMode';
 
 export interface LinkedBinaryInfo {
   question: string;
@@ -38,6 +39,7 @@ interface OrderTicketCardProps {
   onOpenOgModal: () => void;
 
   balanceUsd: number;
+  executionMode: ExecutionMode;
   amountUsd: number;
   onAmountChange: (value: number) => void;
 
@@ -111,6 +113,7 @@ export function OrderTicketCard({
   ogUnlocked,
   onOpenOgModal,
   balanceUsd,
+  executionMode,
   amountUsd,
   onAmountChange,
   orderMode,
@@ -407,28 +410,13 @@ export function OrderTicketCard({
           <div className="rounded-lg border border-[#1E293B] bg-[#080B11] px-3 py-2 font-mono text-[10px]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-400">Settlement engine</span>
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  onClick={() => onBinaryEngineChange('pm_amm')}
-                  className={`rounded px-2 py-0.5 font-bold ${
-                    binaryEngine === 'pm_amm' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400'
-                  }`}
-                >
-                  $PREDICT pm-AMM
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onBinaryEngineChange('lmsr')}
-                  className={`rounded px-2 py-0.5 font-bold ${
-                    binaryEngine === 'lmsr' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'
-                  }`}
-                >
-                  LMSR Instant
-                </button>
-              </div>
+              {executionMode === 'paper' ? (
+                <span className="rounded bg-cyan-500/20 px-2 py-0.5 font-bold text-cyan-300">Paper LMSR simulator</span>
+              ) : (
+                <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-bold text-emerald-300">$PREDICT pm-AMM · Devnet</span>
+              )}
             </div>
-            {binaryEngine === 'pm_amm' && (
+            {executionMode !== 'paper' && (
               <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5">
                 <span className="inline-flex min-w-0 items-center gap-1 text-slate-300">
                   <Layers className="h-3 w-3 shrink-0 text-emerald-300" />
@@ -569,6 +557,12 @@ export function OrderTicketCard({
         </>
       )}
 
+      {orderMode === 'attention' && executionMode !== 'paper' && (
+        <div className="rounded-xl border border-[#00F0FF]/30 bg-[#00F0FF]/[0.06] px-3 py-2 text-[10px] leading-relaxed text-slate-300">
+          Mindshare Perps are currently off-chain simulations. Switch the navbar to <strong className="text-[#00F0FF]">Paper</strong> to trade this engine; your Devnet/Burner mUSDC stays untouched.
+        </div>
+      )}
+
       <OrderBookDepthBar depth={depth} />
 
       {shieldedMode && (
@@ -600,7 +594,7 @@ export function OrderTicketCard({
               <strong className="text-[13px] font-extrabold text-white">
                 ${balanceUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </strong>
-              <span className="text-[9px] uppercase tracking-wide text-slate-500">paper</span>
+              <span className="text-[9px] uppercase tracking-wide text-slate-500">{executionMode === 'paper' ? 'paper USD' : 'mUSDC'}</span>
             </span>
           </div>
         );

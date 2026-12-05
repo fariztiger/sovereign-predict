@@ -6,6 +6,7 @@ import { PublicKey } from '@solana/web3.js';
 import { getAssociatedTokenAddressSync } from '@solana/spl-token';
 import { Check, Copy, Droplets, ExternalLink, RefreshCw } from 'lucide-react';
 import { useToast } from './ToastProvider';
+import { useExecutionMode } from '@/lib/executionMode';
 
 /** Devnet mUSDC used by the $PREDICT pm-AMM pools. */
 const MUSDC_MINT = new PublicKey('3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ');
@@ -63,12 +64,12 @@ async function fetchDevnetSol(address: string): Promise<number | null> {
  * The wallet a judge/you will actually trade from, with a QR so it can be
  * topped up from a phone without copy-pasting a base58 address.
  *
- * Shows the connected wallet when there is one; otherwise the prefilled
- * Hackathon wallet from `/api/demo/wallet`.
+ * Shows only the wallet belonging to the active global mode. It never requests
+ * or displays a public/default Judge wallet.
  */
 export function FundWalletCard() {
-  const { publicKey, connected, wallet } = useWallet();
-  const [fallback, setFallback] = useState<string | null>(null);
+  const { publicKey, connected } = useWallet();
+  const { mode, burnerKeypair, judgeUnlocked, judgeKeypair } = useExecutionMode();
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [sol, setSol] = useState<number | null>(null);
@@ -77,23 +78,13 @@ export function FundWalletCard() {
   const [claiming, setClaiming] = useState(false);
   const toast = useToast();
 
-  const address = publicKey?.toBase58() ?? fallback;
-
-  useEffect(() => {
-    if (connected && publicKey) return;
-    let cancelled = false;
-    fetch('/api/demo/wallet', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((data: { publicKey?: string | null; secretKey?: string }) => {
-        if (cancelled) return;
-        if (data.publicKey) setFallback(data.publicKey);
-        else if (data.secretKey) setFallback(null);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [connected, publicKey]);
+  const address = mode === 'paper' ? null : mode === 'burner'
+    ? burnerKeypair?.publicKey.toBase58() ?? null
+    : connected && publicKey
+      ? publicKey.toBase58()
+      : judgeUnlocked && judgeKeypair
+        ? judgeKeypair.publicKey.toBase58()
+        : null;
 
   useEffect(() => {
     if (!address) {
@@ -183,9 +174,7 @@ export function FundWalletCard() {
   if (!address) return null;
 
   const short = `${address.slice(0, 4)}…${address.slice(-4)}`;
-  const source = connected
-    ? `${wallet?.adapter.name ?? 'Wallet'} · connected`
-    : 'Hackathon Wallet · prefilled';
+  const source = mode === 'burner' ? 'Local Burner · isolated keypair' : connected ? 'Connected wallet' : 'Unlocked Judge wallet';
 
   return (
     <div className="glass-card rounded-2xl p-4">
@@ -283,9 +272,7 @@ export function FundWalletCard() {
       </div>
 
       <p className="mt-2.5 text-[9.5px] leading-snug text-slate-500">
-        Both the Hackathon Wallet and the pm-AMM arena use this same keypair, so one top-up covers
-        every demo trade. Never send mainnet funds here — the key ships to the browser so judges can
-        sign without an install.
+        This funding panel follows the active Devnet/Burner wallet only. Faucet assets are Devnet-only; never send mainnet funds to a demo key.
       </p>
     </div>
   );

@@ -8,7 +8,7 @@ import {
   getAssociatedTokenAddressSync,
 } from '@solana/spl-token';
 import { ArrowUpRight, Check, Copy, Loader2, RefreshCw, Send, Wallet } from 'lucide-react';
-import { resolveTradingSigner } from '@/lib/pmAmmBurner';
+import { useExecutionMode } from '@/lib/executionMode';
 import { solscanAccount, solscanTx } from '@/lib/explorer';
 import { confirmSignatureOutcome } from '@/lib/txStatus';
 import { useToast } from './ToastProvider';
@@ -31,8 +31,8 @@ function labelForMint(mint: string): string {
 
 export function DevnetWalletPanel() {
   const toast = useToast();
-  const [keypair, setKeypair] = useState<Keypair | null>(null);
-  const [source, setSource] = useState<'server-key' | 'local-key' | 'fresh' | null>(null);
+  const { mode, burnerKeypair } = useExecutionMode();
+  const keypair = mode === 'burner' ? burnerKeypair : null;
   const [assets, setAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
@@ -52,20 +52,6 @@ export function DevnetWalletPanel() {
       ),
     []
   );
-
-  useEffect(() => {
-    let cancelled = false;
-    resolveTradingSigner()
-      .then(({ keypair: kp, source: src }) => {
-        if (cancelled) return;
-        setKeypair(kp);
-        setSource(src);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const refresh = useCallback(async () => {
     if (!keypair) return;
@@ -203,6 +189,8 @@ export function DevnetWalletPanel() {
   const address = keypair?.publicKey.toBase58() ?? '';
   const solBalance = assets.find((a) => a.mint === 'SOL')?.amount ?? 0;
 
+  if (mode !== 'burner' || !keypair) return null;
+
   return (
     <div className="glass-card rounded-2xl p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -214,9 +202,7 @@ export function DevnetWalletPanel() {
             <p className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
               Devnet wallet
             </p>
-            <p className="text-xs font-bold text-white">
-              {source === 'server-key' ? 'Hackathon wallet' : source ? 'Local burner' : 'Resolving…'}
-            </p>
+            <p className="text-xs font-bold text-white">Local Burner · isolated browser keypair</p>
           </div>
         </div>
         <button
