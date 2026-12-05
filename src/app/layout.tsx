@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { SolanaWalletProvider } from '@/components/WalletProvider';
 import { ToastProvider } from '@/components/ToastProvider';
@@ -8,6 +8,14 @@ const SITE_URL =
   (process.env.VERCEL_PROJECT_PRODUCTION_URL
     ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
     : 'https://sovereign-predict.vercel.app');
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  maximumScale: 5,
+  viewportFit: 'cover',
+  themeColor: '#07070D',
+};
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

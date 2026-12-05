@@ -12,6 +12,12 @@ interface HeaderBarProps {
   activeTab: HeaderTab;
   onSelectTab: (tab: HeaderTab) => void;
   balanceUsd: number;
+  /** Paper mode: when off, the simulated bankroll must not be shown at all. */
+  paperMode?: boolean;
+  /** Real devnet balance, shown instead of the paper bankroll. */
+  devnetUsdc?: number | null;
+  devnetSol?: number | null;
+  onGoDevnet?: () => void;
   onOpenDeposit: () => void;
   shieldedMode: boolean;
   onToggleShielded: () => void;
@@ -26,6 +32,10 @@ export function HeaderBar({
   activeTab,
   onSelectTab,
   balanceUsd,
+  paperMode = false,
+  devnetUsdc = null,
+  devnetSol = null,
+  onGoDevnet,
   onOpenDeposit,
   shieldedMode,
   onToggleShielded,
@@ -117,15 +127,39 @@ export function HeaderBar({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenDeposit}
-              title="Available balance & Devnet faucet"
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] px-2 font-mono text-[11px] font-bold text-white transition hover:border-[#00F0FF]/45 active:scale-95 tabular-nums sm:gap-1.5 sm:px-2.5 sm:text-xs"
-            >
-              <span>${balanceUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>
-              <Plus className="h-3.5 w-3.5 text-[#00F0FF]" />
-            </button>
+            {paperMode ? (
+              <button
+                type="button"
+                onClick={onOpenDeposit}
+                title="Simulated paper bankroll — not real money. Turn paper mode off to trade devnet."
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-400/10 px-2 font-mono text-[11px] font-bold text-amber-200 transition hover:border-amber-300 active:scale-95 tabular-nums sm:gap-1.5 sm:px-2.5 sm:text-xs"
+              >
+                <span className="hidden text-[9px] uppercase tracking-wide opacity-80 sm:inline">Paper</span>
+                <span>${balanceUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>
+                <Plus className="h-3.5 w-3.5 opacity-70" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onGoDevnet ?? onOpenDeposit}
+                title="Real devnet balance · mUSDC and SOL"
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#14F195]/40 bg-[#14F195]/10 px-2 font-mono text-[11px] font-bold text-[#14F195] transition hover:border-[#14F195] active:scale-95 tabular-nums sm:gap-1.5 sm:px-2.5 sm:text-xs"
+              >
+                {devnetUsdc === null ? (
+                  <span className="text-[10px] font-semibold">Devnet</span>
+                ) : (
+                  <>
+                    <span>{devnetUsdc.toFixed(2)}</span>
+                    <span className="text-[9px] opacity-70">mUSDC</span>
+                    {devnetSol !== null && (
+                      <span className="hidden text-[9px] opacity-60 sm:inline">
+                        · {devnetSol.toFixed(3)} SOL
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               type="button"

@@ -36,6 +36,7 @@ import {
 import { SOVEREIGN_PREDICT_URL } from '@/lib/constants';
 import { swapAtaInstructions } from '@/lib/swapAtas';
 import { demoWalletLocked, unlockDemoWallet } from '@/lib/demoWallet';
+import { loadPaperMode, savePaperMode, subscribePaperMode } from '@/lib/paperMode';
 import {
   DecodedMarketState,
   PM_AMM_DEVNET_MUSDC_MINT,
@@ -259,7 +260,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
   );
   const [receipts, setReceipts] = useState<TxReceipt[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [paperMode, setPaperMode] = useState(false);
+  const [paperMode, setPaperModeState] = useState(() => loadPaperMode());
+  useEffect(() => subscribePaperMode(setPaperModeState), []);
+  const setPaperMode = useCallback((next: boolean | ((v: boolean) => boolean)) => {
+    setPaperModeState((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next;
+      savePaperMode(value);
+      return value;
+    });
+  }, []);
   const [blinkOpen, setBlinkOpen] = useState(false);
   const [blinkQr, setBlinkQr] = useState<string | null>(null);
   const [shareNote, setShareNote] = useState<string | null>(null);
@@ -962,7 +971,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     e.preventDefault();
     const client = getSigningClient();
     if (!client) {
-      pushStatus({ kind: 'err', text: 'Connect wallet or activate Judge Demo Burner first.' });
+      pushStatus({ kind: 'err', text: 'Connect a wallet, or continue as a guest to use a throwaway devnet wallet.' });
       return;
     }
     if (signerMode === 'burner' && demoLocked) {
@@ -1345,51 +1354,35 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       {/* Zero-Friction Burner / Wallet & Faucet Bar */}
       <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-xl border border-white/10 bg-black/40 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (demoLocked) {
-                  setUnlockPw('');
-                  setUnlockErr(null);
-                  setUnlockOpen(true);
-                  return;
-                }
-                setSignerMode('burner');
-              }}
-              className={`whitespace-nowrap rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition ${
-                signerMode === 'burner' ? 'bg-[#14F195]/20 text-[#14F195]' : 'text-slate-400 hover:text-white'
+          {/* One account, one label. The burner and the Hackathon wallet are
+              alternatives to connecting, never shown next to a real wallet. */}
+          <div className="clay-pill inline-flex items-center gap-2 rounded-xl px-3 py-1.5 font-mono text-xs">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                signerMode === 'adapter' ? 'bg-[#14F195]' : signerSource === 'server-key' ? 'bg-[#00F0FF]' : 'bg-amber-400'
               }`}
-            >
-              {demoLocked
-                ? 'Hackathon wallet 🔒'
+            />
+            <span className="text-slate-300">
+              {signerMode === 'adapter'
+                ? 'Wallet'
                 : signerSource === 'server-key'
-                  ? 'Hackathon wallet'
-                  : 'Local burner'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSignerMode('adapter')}
-              className={`whitespace-nowrap rounded-lg px-3 py-1.5 font-mono text-xs font-semibold transition ${
-                signerMode === 'adapter' ? 'bg-[#00F0FF]/20 text-[#00F0FF]' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Phantom / Solflare {wallet.publicKey ? '✓' : ''}
-            </button>
+                  ? 'Hackathon'
+                  : 'Guest'}
+            </span>
+            {activePubkey ? (
+              <a
+                href={solscanAccountUrl(activePubkey.toBase58(), 'devnet')}
+                target="_blank"
+                rel="noreferrer"
+                className="text-white hover:text-[#00F0FF]"
+              >
+                {activePubkey.toBase58().slice(0, 6)}…{activePubkey.toBase58().slice(-4)}
+              </a>
+            ) : (
+              <span className="text-slate-400">not connected</span>
+            )}
           </div>
 
-          {activePubkey && (
-            <a
-              href={solscanAccountUrl(activePubkey.toBase58(), 'devnet')}
-              target="_blank"
-              rel="noreferrer"
-              className="clay-pill inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 font-mono text-xs text-slate-200 hover:text-[#00F0FF]"
-            >
-              <Wallet className="h-3.5 w-3.5 text-[#00F0FF]" />
-              {activePubkey.toBase58().slice(0, 6)}…{activePubkey.toBase58().slice(-4)}
-              <ExternalLink className="h-3 w-3 text-slate-400" />
-            </a>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1410,19 +1403,6 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
           >
             SOL Faucet <ExternalLink className="h-3 w-3" />
           </a>
-          {signerMode === 'burner' && (
-            <button
-              type="button"
-              onClick={() => {
-                setBurner(resetBurnerKeypair());
-                pushStatus({ kind: 'ok', text: 'Generated fresh Devnet burner keypair. Click Claim 1,000 mUSDC!' });
-              }}
-              className="clay-pill whitespace-nowrap rounded-xl px-2.5 py-2 font-mono text-[11px] text-slate-400 hover:text-white"
-              title="Generate a fresh local burner wallet"
-            >
-              New Burner
-            </button>
-          )}
         </div>
       </div>
 

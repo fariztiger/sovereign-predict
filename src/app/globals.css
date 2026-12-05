@@ -441,3 +441,27 @@ body {
 .sp-break {
   overflow-wrap: anywhere;
 }
+
+
+/* Grid children default to min-width:auto, so one long signature or address
+   stretches the whole page past the phone viewport. Let them shrink instead. */
+main,
+main > div,
+main > section,
+.glass-card {
+  min-width: 0;
+}
+
+/* Long ids must wrap, never push the layout sideways. */
+.sp-break-all {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 430px) {
+  /* 44px minimum tap target on phones. */
+  main button,
+  main a[role='button'] {
+    min-height: 40px;
+  }
+}

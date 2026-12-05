@@ -110,6 +110,7 @@ import {
 import { BinaryPosition, TradeRecordEntry } from '@/lib/portfolioTypes';
 import { shortSignature, solscanTx } from '@/lib/explorer';
 import { HeaderBar, HeaderTab } from './HeaderBar';
+import { loadPaperMode, savePaperMode, subscribePaperMode } from '@/lib/paperMode';
 import { TermBadge } from './TermBadge';
 import { ExitPlanPanel } from './ExitPlanPanel';
 import { OrderBookDepthBar } from './OrderBookDepthBar';
@@ -278,6 +279,9 @@ export function TradingTerminal() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const toast = useToast();
   const [balanceUsd, setBalanceUsd] = useState(2500);
+  const [paperMode, setPaperModeState] = useState(() => loadPaperMode());
+  const [paperPromptOpen, setPaperPromptOpen] = useState(false);
+  useEffect(() => subscribePaperMode(setPaperModeState), []);
   const [showDepositModal, setShowDepositModal] = useState(false);
 
   // OG Pass Utility Status (Module 6 — unlocked by default so all pro tools work without friction)
@@ -858,6 +862,14 @@ export function TradingTerminal() {
   };
 
   const handleOpenPerpOrder = (sizeOverride?: number) => {
+    if (!paperMode) {
+      toast.error(
+        'Paper mode is off',
+        'The Perps and LMSR desks are simulated. Turn on Paper mode to trade them, or use the pm-AMM tab for a real devnet swap.'
+      );
+      setPaperPromptOpen(true);
+      return;
+    }
     const sizeUsd = sizeOverride ?? amountUsd;
     if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
       setOrderFeedback('Invalid USDC amount or insufficient Available Balance.');
@@ -1055,6 +1067,16 @@ export function TradingTerminal() {
   };
 
   const handlePlaceBinaryOrder = async (sizeOverride?: number) => {
+    // The pm-AMM engine is real devnet money; every other binary engine is a
+    // paper fill, so it may only run with paper mode on.
+    if (binaryEngine !== 'pm_amm' && !paperMode) {
+      toast.error(
+        'Paper mode is off',
+        'This desk is simulated. Turn on Paper mode to place paper orders, or switch the engine to pm-AMM for a real devnet trade.'
+      );
+      setPaperPromptOpen(true);
+      return;
+    }
     const sizeUsd = sizeOverride ?? amountUsd;
     if (sizeUsd <= 0 || sizeUsd > balanceUsd) {
       setOrderFeedback('Enter a valid USDC amount within Available Balance.');
@@ -1821,6 +1843,8 @@ export function TradingTerminal() {
         activeTab={headerTab}
         onSelectTab={handleHeaderTab}
         balanceUsd={balanceUsd}
+        paperMode={paperMode}
+        onGoDevnet={() => handleHeaderTab('pmamm')}
         onOpenDeposit={() => setShowDepositModal(true)}
         shieldedMode={shieldedMode}
         onToggleShielded={() => setShieldedMode((v) => !v)}
@@ -3046,6 +3070,39 @@ export function TradingTerminal() {
       </MobileTradeSheet>
 
       {/* Thumb-zone navigation + live PnL pill */}
+      {paperPromptOpen && (
+        <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/80 p-4 sm:items-center">
+          <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#0b0f1a] p-5">
+            <h3 className="font-display text-base font-bold text-white">Turn on Paper mode</h3>
+            <p className="mt-1 text-[12px] leading-relaxed text-slate-300">
+              This desk fills against a simulated bankroll — no real SOL or mUSDC moves. Switch Paper
+              mode on to try it, or open <strong className="text-white">pm-AMM</strong> to trade the
+              on-chain devnet pools for real.
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  savePaperMode(true);
+                  setPaperModeState(true);
+                  setPaperPromptOpen(false);
+                }}
+                className="flex-1 rounded-xl bg-gradient-to-r from-[#14F195] to-[#00F0FF] px-3 py-2.5 font-display text-sm font-bold text-[#070512]"
+              >
+                Turn on Paper mode
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaperPromptOpen(false)}
+                className="rounded-xl border border-white/15 px-3 py-2.5 text-sm text-slate-300"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <MobileBottomNav
         active={mobileNavActive}
         onSelect={handleMobileNav}
