@@ -92,18 +92,6 @@ const JUDGE_TOKEN_KEY = 'sp-judge-token';
  * browser cannot keep signing with a Hackathon key it was given earlier. */
 const SOURCE_KEY = 'sp-demo-source-v1';
 
-/** Reads ?judge=… once, remembers it for the tab, and forwards it to the API. */
-function judgeToken(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const fromUrl = new URLSearchParams(window.location.search).get('judge');
-    if (fromUrl) window.sessionStorage.setItem(JUDGE_TOKEN_KEY, fromUrl);
-    return fromUrl ?? window.sessionStorage.getItem(JUDGE_TOKEN_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
 /** True when the server refuses to hand out the demo key without a password. */
 export async function demoWalletLocked(): Promise<boolean> {
   try {
@@ -115,29 +103,26 @@ export async function demoWalletLocked(): Promise<boolean> {
 }
 
 /**
- * Judge/hackathon passphrase. The check happens on the server, so the pass is
- * required to obtain the signing key at all — it is not a client-side curtain.
+ * Judge/hackathon passphrase. Posted to the server, which rate-limits attempts
+ * and returns a short-lived session token — never the key in a URL.
  */
 export async function unlockDemoWallet(password: string): Promise<boolean> {
   const pw = password.trim();
   if (!pw) return false;
   try {
-    const res = await fetch(`/api/demo/wallet?t=${encodeURIComponent(pw)}`, { cache: 'no-store' });
+    const res = await fetch('/api/demo/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passphrase: pw }),
+      cache: 'no-store',
+    });
     if (!res.ok) return false;
-    const data = (await res.json()) as { enabled?: boolean; secretKey?: string };
-    if (!data.enabled || !data.secretKey) return false;
-    const kp = decodeSecret(data.secretKey);
-    if (!kp) return false;
+    const data = (await res.json()) as { ok?: boolean; token?: string };
+    if (!data.ok || !data.token) return false;
     try {
-      window.sessionStorage.setItem(JUDGE_TOKEN_KEY, pw);
+      window.sessionStorage.setItem(JUDGE_TOKEN_KEY, data.token);
     } catch {
-      // private mode — the caller falls back to a local burner
-    }
-    persist(kp);
-    try {
-      window.localStorage.setItem(SOURCE_KEY, 'server');
-    } catch {
-      // ignore
+      // private mode — the unlock simply does not persist
     }
     return true;
   } catch {
@@ -145,11 +130,27 @@ export async function unlockDemoWallet(password: string): Promise<boolean> {
   }
 }
 
+function sessionToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('judge');
+    if (fromUrl) {
+      // A judge link carries a session token, never the passphrase itself.
+      window.sessionStorage.setItem(JUDGE_TOKEN_KEY, fromUrl);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    return window.sessionStorage.getItem(JUDGE_TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export async function loadDemoKeypair(): Promise<{ keypair: Keypair; source: DemoWalletInfo['source'] }> {
   try {
-    const token = judgeToken();
-    const res = await fetch(`/api/demo/wallet${token ? `?t=${encodeURIComponent(token)}` : ''}`, {
+    const token = sessionToken();
+    const res = await fetch('/api/demo/wallet', {
       cache: 'no-store',
+      headers: token ? { 'x-demo-token': token } : undefined,
     });
     if (res.ok) {
       const data = (await res.json()) as { enabled?: boolean; secretKey?: string };
