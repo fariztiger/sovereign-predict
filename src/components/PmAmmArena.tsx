@@ -34,6 +34,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { SOVEREIGN_PREDICT_URL } from '@/lib/constants';
+import { swapAtaInstructions } from '@/lib/swapAtas';
 import { demoWalletLocked, unlockDemoWallet } from '@/lib/demoWallet';
 import {
   DecodedMarketState,
@@ -717,9 +718,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
     }
 
     // Zero-dead-end: try an in-app Devnet gas top-up before blocking the trade.
-    if (balances.sol < 0.002 && activePubkey) {
+    if (balances.sol < 0.007 && activePubkey) {
       setTxPending('Top-up Devnet gas…');
-      const funded = await ensureDevnetSol(devnetConn, activePubkey);
+      const funded = await ensureDevnetSol(devnetConn, activePubkey, 0.007);
       await refreshBalances();
       setTxPending(null);
       if (!funded.ok) {
@@ -750,22 +751,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         creatorAuthority: new PublicKey(selectedMarket.decoded.authority),
       });
 
-      const preIxs = [];
-      const collateralAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, signerPubkey);
-      if (!(await devnetConn.getAccountInfo(collateralAta))) {
-        preIxs.push(
-          createAssociatedTokenAccountInstruction(
-            signerPubkey,
-            collateralAta,
-            signerPubkey,
-            PM_AMM_DEVNET_MUSDC_MINT
-          )
-        );
-      }
-
       const tx = new Transaction().add(
         ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
-        ...preIxs,
+        ...swapAtaInstructions({
+          signer: signerPubkey,
+          creator: new PublicKey(selectedMarket.decoded.authority),
+          collateralMint: PM_AMM_DEVNET_MUSDC_MINT,
+          yesMint: selectedMarket.raw.yesMint,
+          noMint: selectedMarket.raw.noMint,
+        }),
         swapIx
       );
       tx.feePayer = signerPubkey;
@@ -862,20 +856,15 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         creatorAuthority: new PublicKey(selectedMarket.decoded.authority),
       });
 
-      const yesMint = selectedMarket.raw.yesMint;
-      const ataIxs = [];
-      const mUsdcAta = getAssociatedTokenAddressSync(PM_AMM_DEVNET_MUSDC_MINT, activePubkey);
-      if (!(await devnetConn.getAccountInfo(mUsdcAta))) {
-        ataIxs.push(createAssociatedTokenAccountInstruction(activePubkey, mUsdcAta, activePubkey, PM_AMM_DEVNET_MUSDC_MINT));
-      }
-      const yesAta = getAssociatedTokenAddressSync(yesMint, activePubkey);
-      if (!(await devnetConn.getAccountInfo(yesAta))) {
-        ataIxs.push(createAssociatedTokenAccountInstruction(activePubkey, yesAta, activePubkey, yesMint));
-      }
-
       const tx = new Transaction().add(
         ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
-        ...ataIxs,
+        ...swapAtaInstructions({
+          signer: activePubkey,
+          creator: new PublicKey(selectedMarket.decoded.authority),
+          collateralMint: PM_AMM_DEVNET_MUSDC_MINT,
+          yesMint: selectedMarket.raw.yesMint,
+          noMint: selectedMarket.raw.noMint,
+        }),
         swapIx
       );
       tx.feePayer = activePubkey;
@@ -1445,7 +1434,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
               : 'border-rose-400/40 bg-rose-500/10 text-rose-200'
           }`}
         >
-          <span>{statusNotice.text}</span>
+          <span className="min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+            {statusNotice.text}
+          </span>
           {statusNotice.sig && (
             <a
               href={solscanTxUrl(statusNotice.sig, 'devnet')}
@@ -1471,7 +1462,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
       ) : (
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Live On-Chain Markets */}
-        <div className="order-2 space-y-3 lg:order-1 lg:col-span-7">
+        <div className="order-2 min-w-0 space-y-3 lg:order-1 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button
@@ -1637,7 +1628,7 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
         </div>
 
         {/* Right: On-Chain Execution Panel (first on phones so judges land on the ticket) */}
-        <div className="order-1 space-y-4 lg:order-2 lg:col-span-5">
+        <div className="order-1 min-w-0 space-y-4 lg:order-2 lg:col-span-5">
           {selectedMarket ? (
             <div className="glass-card rounded-3xl p-5">
               <div className="flex items-start justify-between gap-2">
@@ -2159,8 +2150,9 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   <label className="mb-1 block font-mono text-[11px] text-slate-300">Duration (hrs)</label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     min="0.1"
-                    step="0.5"
+                    step="any"
                     value={newHours}
                     onChange={(e) => setNewHours(e.target.value)}
                     className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-2 font-mono text-xs text-white"
@@ -2188,6 +2180,37 @@ export function PmAmmArena({ prefillQuestion }: PmAmmArenaProps) {
                   />
                 </div>
               </div>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  ['1h', '1'],
+                  ['6h', '6'],
+                  ['24h', '24'],
+                  ['3d', '72'],
+                  ['7d', '168'],
+                ].map(([label, hrs]) => (
+                  <button
+                    key={hrs}
+                    type="button"
+                    onClick={() => setNewHours(hrs)}
+                    aria-pressed={newHours === hrs}
+                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs ${
+                      newHours === hrs
+                        ? 'border-[#14F195]/60 bg-[#14F195]/20 text-[#14F195]'
+                        : 'border-white/15 text-slate-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {Number(newHours) > 0 && (
+                <p className="font-mono text-[11px] text-slate-400">
+                  Ends{' '}
+                  {new Date(
+                    Date.now() + Math.max(0.1, Number(newHours)) * 3_600_000
+                  ).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                </p>
+              )}
               <button
                 type="submit"
                 disabled={Boolean(txPending)}
