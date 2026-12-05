@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ComputeBudgetProgram, Connection, PublicKey, Transaction } from '@solana/web3.js';
-import {
-  createAssociatedTokenAccountIdempotentInstruction,
-  getAssociatedTokenAddressSync,
-} from '@solana/spl-token';
+import { swapAtaInstructions } from '@/lib/swapAtas';
 import { PmAmmClient, SwapDirection, CU } from '@pm-amm/sdk';
 import { RPC_ENDPOINTS, SOVEREIGN_PREDICT_URL } from '@/lib/constants';
 import {
@@ -206,11 +203,6 @@ export async function POST(req: NextRequest) {
     const quote = quoteSwap(acct, direction, amountRaw);
     const minOut = minOutput(quote, 200);
 
-    // Ensure BOTH YES and NO ATAs exist before ix.swap (prevents AccountNotInitialized 3012)
-    const yesAta = getAssociatedTokenAddressSync(acct.yesMint, signer);
-    const noAta = getAssociatedTokenAddressSync(acct.noMint, signer);
-    const usdcAta = getAssociatedTokenAddressSync(acct.collateralMint, signer);
-
     const swapIx = await client.ix.swap({
       signer,
       market: marketPk,
@@ -227,9 +219,13 @@ export async function POST(req: NextRequest) {
       lastValidBlockHeight,
     }).add(
       ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }),
-      createAssociatedTokenAccountIdempotentInstruction(signer, usdcAta, signer, acct.collateralMint),
-      createAssociatedTokenAccountIdempotentInstruction(signer, yesAta, signer, acct.yesMint),
-      createAssociatedTokenAccountIdempotentInstruction(signer, noAta, signer, acct.noMint),
+      ...swapAtaInstructions({
+        signer,
+        creator: acct.authority,
+        collateralMint: acct.collateralMint,
+        yesMint: acct.yesMint,
+        noMint: acct.noMint,
+      }),
       swapIx
     );
 

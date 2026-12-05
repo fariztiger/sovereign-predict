@@ -90,6 +90,27 @@ body {
   font-family: var(--sp-font-ui);
   min-height: 100vh;
   overflow-x: hidden;
+  overflow-x: clip;
+}
+
+/* Keep wallet in-app browsers from panning sideways. */
+html,
+body {
+  max-width: 100%;
+  overscroll-behavior-x: none;
+}
+
+html {
+  overflow-x: clip;
+}
+
+/* iOS zooms the page when a focused field is under 16px. */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }
 
 .sp-hex-bg {
