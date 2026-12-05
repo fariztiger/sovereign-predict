@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyToken } from '@/lib/demoSession';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,20 +16,15 @@ export async function GET(req: NextRequest) {
   const secret = (process.env.DEMO_WALLET_SECRET_KEY || '').trim();
   const publicKey = (process.env.DEMO_WALLET_PUBLIC_KEY || '').trim() || null;
 
-  // Optional sabotage guard. Set DEMO_WALLET_ACCESS_TOKEN in Vercel and the
-  // secret is only served to links carrying that token (?judge=<token>), so a
-  // random visitor cannot spend the funded demo wallet. Unset = current
-  // behaviour, so nothing breaks if the demo is handed out as a plain URL.
-  const requiredToken = (process.env.DEMO_WALLET_ACCESS_TOKEN || '').trim();
-  if (requiredToken) {
-    const provided =
-      req.nextUrl.searchParams.get('t') ?? req.headers.get('x-demo-token') ?? '';
-    if (provided !== requiredToken) {
-      return NextResponse.json(
-        { enabled: false, locked: true, publicKey, cluster: 'devnet' },
-        { status: 403, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
+  // The key is only released to a short-lived session minted by
+  // /api/demo/unlock after a POSTed passphrase (never a query parameter, which
+  // ends up in logs and browser history). No token = no key.
+  const sessionToken = req.headers.get('x-demo-token');
+  if (!verifyToken(sessionToken)) {
+    return NextResponse.json(
+      { enabled: false, locked: true, publicKey, cluster: 'devnet' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 
   if (!secret) {
